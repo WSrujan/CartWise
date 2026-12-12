@@ -1,4 +1,4 @@
-const CACHE_NAME = "cartwise-shell-v1";
+const CACHE_NAME = "cartwise-shell-v2";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",

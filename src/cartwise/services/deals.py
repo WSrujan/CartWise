@@ -68,6 +68,16 @@ def effective_price_of(regular_price: float, sale_price: float | None) -> float:
     return round(float(regular_price), 2)
 
 
+def effective_price_for_qty(listing: dict[str, Any], qty: int) -> tuple[float, bool]:
+    """Return (unit_price_paid, promo_applied) honoring multi-buy minimum quantity."""
+    reg = float(listing["regular_price"])
+    sale = listing.get("sale_price")
+    min_qty = int(listing.get("promo_min_qty") or 1)
+    if sale is not None and float(sale) < reg and qty >= min_qty:
+        return round(float(sale), 2), True
+    return round(reg, 2), False
+
+
 def enrich_items_with_deals(
     conn: sqlite3.Connection,
     item_rows: list[sqlite3.Row],
@@ -125,7 +135,10 @@ def enrich_items_with_deals(
         sale = round(float(lr["sale_price"]), 2) if lr["sale_price"] is not None else None
         eff = effective_price_of(reg, sale)
         discount_pct = round(((reg - eff) / reg) * 100, 1) if reg > 0 and eff < reg else 0.0
-        unit_price, norm_unit = compute_unit_price(eff, item["unit_size"], item["unit_name"])
+        pkg_size = float(lr["listing_unit_size"]) if lr["listing_unit_size"] else float(item["unit_size"])
+        pkg_unit = lr["listing_unit_name"] if lr["listing_unit_name"] else item["unit_name"]
+        unit_price, norm_unit = compute_unit_price(eff, pkg_size, pkg_unit)
+        source_val = lr["source"] or "manual"
         listings_by_item[lr["item_id"]].append(
             {
                 "id": lr["id"],
@@ -137,6 +150,10 @@ def enrich_items_with_deals(
                 "store_city": lr["store_city"],
                 "store_neighborhood": lr["store_neighborhood"],
                 "fulfillment_mode": lr["fulfillment_mode"],
+                "variant_note": lr["variant_note"] or "",
+                "listing_unit_size": lr["listing_unit_size"],
+                "listing_unit_name": lr["listing_unit_name"] or "",
+                "effective_package_display": f"{pkg_size:g} {pkg_unit}",
                 "regular_price": reg,
                 "sale_price": sale,
                 "effective_price": eff,
@@ -152,7 +169,8 @@ def enrich_items_with_deals(
                 "product_url": lr["product_url"],
                 "external_product_id": lr["external_product_id"],
                 "in_stock": bool(lr["in_stock"]),
-                "source": lr["source"],
+                "source": source_val,
+                "is_sample_price": source_val == "seed",
                 "last_checked_at": lr["last_checked_at"],
             }
         )
@@ -161,11 +179,13 @@ def enrich_items_with_deals(
     for row in item_rows:
         item = dict(row)
         item["is_favorite"] = bool(item["is_favorite"])
+        item["is_variable_weight"] = bool(item.get("is_variable_weight", 0))
         listings = listings_by_item.get(item["id"], [])
-        listings.sort(key=lambda x: (not x["in_stock"], x["effective_price"], -x["discount_pct"]))
+        listings.sort(key=lambda x: (not x["in_stock"], x["effective_price"], x["unit_price"], -x["discount_pct"]))
 
         hist = history_by_item.get(item["id"])
         best = listings[0] if listings else None
+        best_unit = min(listings, key=lambda x: (not x["in_stock"], x["unit_price"], x["effective_price"]), default=None)
         highest_eff = max((l["effective_price"] for l in listings), default=None)
         highest_reg = max((l["regular_price"] for l in listings), default=None)
 
@@ -217,13 +237,17 @@ def enrich_items_with_deals(
 
         for l in listings:
             l["is_best_price"] = bool(best and l["store_id"] == best["store_id"])
+            l["is_best_unit_value"] = bool(best_unit and l["store_id"] == best_unit["store_id"])
 
+        has_live_price = any(not l["is_sample_price"] for l in listings)
         shop = shopping_by_item.get(item["id"])
         enriched.append(
             {
                 **item,
                 "listings": listings,
                 "best_listing": best,
+                "best_unit_listing": best_unit,
+                "has_live_price": has_live_price,
                 "highest_effective_price": highest_eff,
                 "spread_savings": spread_savings,
                 "spread_pct": spread_pct,
@@ -297,36 +321,51 @@ def optimize_shopping_list(conn: sqlite3.Connection, *, in_store_only: bool = Fa
     split_buckets: dict[int, dict[str, Any]] = {}
     multi_total = 0.0
     regular_baseline_total = 0.0
+    unmatched_items: list[str] = []
 
     for item in calc_items:
         qty = item["list_quantity"]
-        best = item["best_listing"]
-        max_reg = max((l["regular_price"] for l in item["listings"]), default=0.0)
-        regular_baseline_total += max_reg * qty
-        if not best:
+        listings = [l for l in item["listings"] if l["in_stock"]] or item["listings"]
+        if not listings:
+            unmatched_items.append(item["name"])
             continue
-        line_total = round(best["effective_price"] * qty, 2)
+
+        # Pick best listing honoring promo_min_qty!
+        priced_candidates = [
+            (effective_price_for_qty(l, qty), l)
+            for l in listings
+        ]
+        priced_candidates.sort(key=lambda pair: (pair[0][0], pair[1]["unit_price"]))
+        (unit_paid, promo_applied), chosen = priced_candidates[0]
+
+        max_reg = max((l["regular_price"] for l in listings), default=0.0)
+        regular_baseline_total += max_reg * qty
+
+        line_total = round(unit_paid * qty, 2)
         multi_total += line_total
-        sid = best["store_id"]
+        sid = chosen["store_id"]
         if sid not in split_buckets:
             split_buckets[sid] = {
                 "store_id": sid,
-                "store_name": best["store_name"],
-                "store_slug": best["store_slug"],
-                "store_color": best["store_color"],
-                "store_location_label": best["store_location_label"],
+                "store_name": chosen["store_name"],
+                "store_slug": chosen["store_slug"],
+                "store_color": chosen["store_color"],
+                "store_location_label": chosen["store_location_label"],
                 "subtotal": 0.0,
                 "items": [],
             }
+        promo_note = chosen["promo_label"] if promo_applied else (
+            f"Need {chosen['promo_min_qty']}+ for deal (reg price used)" if chosen["promo_min_qty"] > 1 and chosen["sale_price"] else ""
+        )
         split_buckets[sid]["subtotal"] = round(split_buckets[sid]["subtotal"] + line_total, 2)
         split_buckets[sid]["items"].append(
             {
                 "item_id": item["id"],
                 "name": item["name"],
                 "quantity": qty,
-                "unit_price_paid": best["effective_price"],
+                "unit_price_paid": unit_paid,
                 "line_total": line_total,
-                "promo_label": best["promo_label"],
+                "promo_label": promo_note,
             }
         )
 
@@ -343,7 +382,8 @@ def optimize_shopping_list(conn: sqlite3.Connection, *, in_store_only: bool = Fa
             qty = item["list_quantity"]
             match = next((l for l in item["listings"] if l["store_id"] == sid), None)
             if match:
-                total += match["effective_price"] * qty
+                unit_paid, _ = effective_price_for_qty(match, qty)
+                total += unit_paid * qty
                 covered += 1
             else:
                 missing.append(item["name"])
@@ -388,6 +428,7 @@ def optimize_shopping_list(conn: sqlite3.Connection, *, in_store_only: bool = Fa
         "item_count": len(active_items),
         "unchecked_count": sum(1 for it in active_items if not it["list_checked"]),
         "in_store_only": in_store_only,
+        "unmatched_items": unmatched_items,
         "items": active_items,
         "multi_store_plan": {
             "total": multi_total,

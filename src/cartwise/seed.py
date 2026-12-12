@@ -56,9 +56,12 @@ SEED_ITEMS = [
     {
         "name": "Honeycrisp Apples",
         "brand": "Washington Grown",
+        "variant_label": "Bulk / Loose (per lb)",
+        "product_group": "Honeycrisp Apples",
         "category": "Produce",
         "unit_size": 32.0,
         "unit_name": "oz",
+        "is_variable_weight": 1,
         "target_price": 4.25,
         "is_favorite": 1,
         "in_shopping_list": 1,
@@ -68,6 +71,7 @@ SEED_ITEMS = [
                 "sale_price": 3.98,
                 "promo_label": "Digital Coupon: $1.99/lb",
                 "promo_type": "digital_coupon",
+                "variant_note": "2 lb avg loose",
                 "history": [(25, 6.49, None), (18, 6.49, 5.49), (10, 6.49, None), (3, 6.49, 3.98)],
             },
             "safeway": {
@@ -75,14 +79,18 @@ SEED_ITEMS = [
                 "sale_price": 4.98,
                 "promo_label": "Club Card Price",
                 "promo_type": "club_card",
+                "variant_note": "2 lb pouch",
                 "history": [(25, 6.99, None), (16, 6.99, 5.99), (8, 6.99, None), (2, 6.99, 4.98)],
             },
             "walmart": {
-                "regular_price": 4.84,
+                "regular_price": 6.96,
                 "sale_price": None,
                 "promo_label": "",
                 "promo_type": "none",
-                "history": [(25, 4.96, None), (14, 4.84, None), (5, 4.84, None)],
+                "variant_note": "3 lb bag",
+                "listing_unit_size": 48.0,
+                "listing_unit_name": "oz",
+                "history": [(25, 7.24, None), (14, 6.96, None), (5, 6.96, None)],
             },
         },
     },
@@ -122,6 +130,8 @@ SEED_ITEMS = [
     {
         "name": "Fairlife Whole Ultra-Filtered Milk",
         "brand": "Fairlife",
+        "variant_label": "Whole Milk (52 fl oz)",
+        "product_group": "Fairlife Milk",
         "category": "Dairy & Eggs",
         "unit_size": 52.0,
         "unit_name": "fl oz",
@@ -149,6 +159,41 @@ SEED_ITEMS = [
                 "promo_label": "Rollback",
                 "promo_type": "rollback",
                 "history": [(28, 4.48, None), (15, 4.48, None), (3, 4.48, 3.98)],
+            },
+        },
+    },
+    {
+        "name": "Fairlife 2% Reduced Fat Ultra-Filtered Milk",
+        "brand": "Fairlife",
+        "variant_label": "2% Reduced Fat (52 fl oz)",
+        "product_group": "Fairlife Milk",
+        "category": "Dairy & Eggs",
+        "unit_size": 52.0,
+        "unit_name": "fl oz",
+        "target_price": 4.00,
+        "is_favorite": 0,
+        "in_shopping_list": 0,
+        "listings": {
+            "qfc": {
+                "regular_price": 5.29,
+                "sale_price": 4.29,
+                "promo_label": "Digital Coupon",
+                "promo_type": "digital_coupon",
+                "history": [(24, 5.29, None), (2, 5.29, 4.29)],
+            },
+            "safeway": {
+                "regular_price": 5.49,
+                "sale_price": 4.49,
+                "promo_label": "Club Card",
+                "promo_type": "club_card",
+                "history": [(24, 5.49, None), (3, 5.49, 4.49)],
+            },
+            "walmart": {
+                "regular_price": 4.48,
+                "sale_price": None,
+                "promo_label": "",
+                "promo_type": "none",
+                "history": [(24, 4.48, None)],
             },
         },
     },
@@ -588,6 +633,8 @@ SEED_ITEMS = [
     {
         "name": "Apple AirTag (4-Pack)",
         "brand": "Apple",
+        "variant_label": "4-Pack",
+        "product_group": "Apple AirTag",
         "category": "Electronics",
         "unit_size": 4.0,
         "unit_name": "ct",
@@ -598,16 +645,37 @@ SEED_ITEMS = [
             "walmart": {
                 "regular_price": 99.00,
                 "sale_price": 72.99,
-                "promo_label": "Online & Pickup Deal",
+                "promo_label": "Online Deal",
                 "promo_type": "rollback",
                 "history": [(28, 99.00, 84.99), (14, 99.00, 79.00), (2, 99.00, 72.99)],
             },
             "qfc": {
                 "regular_price": 99.00,
                 "sale_price": None,
-                "promo_label": "Fred Meyer / QFC Marketplace",
+                "promo_label": "QFC Marketplace",
                 "promo_type": "none",
                 "history": [(28, 99.00, None)],
+            },
+        },
+    },
+    {
+        "name": "Apple AirTag (1-Pack)",
+        "brand": "Apple",
+        "variant_label": "1-Pack Single",
+        "product_group": "Apple AirTag",
+        "category": "Electronics",
+        "unit_size": 1.0,
+        "unit_name": "ct",
+        "target_price": 24.00,
+        "is_favorite": 0,
+        "in_shopping_list": 0,
+        "listings": {
+            "walmart": {
+                "regular_price": 29.00,
+                "sale_price": 23.99,
+                "promo_label": "Rollback",
+                "promo_type": "rollback",
+                "history": [(20, 29.00, None), (2, 29.00, 23.99)],
             },
         },
     },
@@ -687,15 +755,22 @@ def seed_database_if_empty(db_path: Path) -> bool:
         for entry in SEED_ITEMS:
             cur = conn.execute(
                 """
-                INSERT INTO items (name, brand, category, unit_size, unit_name, target_price, is_favorite, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO items (
+                    name, brand, variant_label, product_group, category,
+                    unit_size, unit_name, is_variable_weight, target_price,
+                    is_favorite, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     entry["name"],
                     entry["brand"],
+                    entry.get("variant_label", ""),
+                    entry.get("product_group", ""),
                     entry["category"],
                     entry["unit_size"],
                     entry["unit_name"],
+                    entry.get("is_variable_weight", 0),
                     entry.get("target_price"),
                     entry.get("is_favorite", 0),
                     now_iso,
@@ -720,14 +795,18 @@ def seed_database_if_empty(db_path: Path) -> bool:
                 conn.execute(
                     """
                     INSERT INTO store_listings (
-                        item_id, store_id, regular_price, sale_price, promo_label,
+                        item_id, store_id, variant_note, listing_unit_size, listing_unit_name,
+                        regular_price, sale_price, promo_label,
                         promo_type, promo_min_qty, in_stock, source, last_checked_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'seed', ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'seed', ?)
                     """,
                     (
                         item_id,
                         store_id,
+                        listing.get("variant_note", ""),
+                        listing.get("listing_unit_size"),
+                        listing.get("listing_unit_name", ""),
                         reg,
                         sale,
                         listing.get("promo_label", ""),

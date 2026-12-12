@@ -374,6 +374,105 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
                 "error": f"Could not fetch URL automatically ({exc}). Enter the item details & price manually.",
             }
 
+    @app.post("/api/adapters/sync")
+    async def api_sync_live_prices():
+        with db_session(cfg.db_path) as conn:
+            db_settings = _get_app_settings_map(conn)
+            zip_code = db_settings.get("default_zip") or cfg.default_zip
+            location_id = db_settings.get("kroger_location_id", "")
+            rows = conn.execute(
+                """
+                SELECT sl.item_id, sl.store_id, sl.product_url, sl.external_product_id,
+                       i.name AS item_name, i.upc, s.slug AS store_slug, s.adapter_type
+                FROM store_listings sl
+                JOIN items i ON i.id = sl.item_id
+                JOIN stores s ON s.id = sl.store_id
+                WHERE s.is_active = 1
+                """
+            ).fetchall()
+
+        kroger = _build_kroger_adapter(cfg, db_settings)
+        updated_count = 0
+        blocked_urls: list[str] = []
+        errors: list[str] = []
+
+        # 1. Refresh Kroger/QFC listings if API credentials are configured
+        if kroger.is_configured:
+            kroger_rows = [r for r in rows if r["adapter_type"] == "kroger_api"][:15]
+            for r in kroger_rows:
+                query = r["upc"] or r["item_name"]
+                try:
+                    products, _ = await kroger.search_products(
+                        query,
+                        location_id=location_id,
+                        zip_code=zip_code,
+                        limit=1,
+                    )
+                    if products:
+                        p = products[0]
+                        with db_session(cfg.db_path) as conn:
+                            upsert_store_price(
+                                conn,
+                                r["item_id"],
+                                PriceRecordCreate(
+                                    store_id=r["store_id"],
+                                    regular_price=p.regular_price,
+                                    sale_price=p.sale_price,
+                                    promo_label=p.promo_label,
+                                    promo_type="sale" if p.sale_price else "none",
+                                    external_product_id=p.external_id,
+                                    product_url=p.product_url,
+                                    in_stock=p.in_stock,
+                                    source="kroger_api",
+                                ),
+                            )
+                        updated_count += 1
+                except Exception as exc:
+                    errors.append(f"{r['item_name']}: {exc}")
+
+        # 2. Refresh any listings that have a saved product_url
+        url_rows = [r for r in rows if r["product_url"]]
+        for r in url_rows[:10]:
+            try:
+                res = await fetch_and_extract_url(r["product_url"])
+                if res.get("blocked"):
+                    blocked_urls.append(r["product_url"])
+                    continue
+                if res.get("price"):
+                    with db_session(cfg.db_path) as conn:
+                        upsert_store_price(
+                            conn,
+                            r["item_id"],
+                            PriceRecordCreate(
+                                store_id=r["store_id"],
+                                regular_price=float(res["price"]),
+                                product_url=r["product_url"],
+                                source="url_import",
+                            ),
+                        )
+                    updated_count += 1
+            except Exception as exc:
+                errors.append(f"{r['item_name']}: {exc}")
+
+        if not kroger.is_configured and not url_rows:
+            msg = (
+                "No live price feeds configured yet. Starter items use sample data. "
+                "Add free Kroger/QFC API keys in Stores & APIs (or attach product URLs) to pull live prices."
+            )
+        else:
+            msg = f"Synced {updated_count} live listing(s)."
+            if blocked_urls:
+                msg += f" {len(blocked_urls)} URL(s) blocked automated fetch."
+
+        return {
+            "updated_count": updated_count,
+            "kroger_configured": kroger.is_configured,
+            "url_candidates": len(url_rows),
+            "blocked_urls": blocked_urls,
+            "errors": errors,
+            "message": msg,
+        }
+
     @app.get("/api/export/csv")
     def api_export_csv():
         with db_session(cfg.db_path) as conn:

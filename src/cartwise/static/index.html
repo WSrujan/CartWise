@@ -79,10 +79,13 @@
             <h1>Seattle Better Deals &amp; Price Drops</h1>
             <p class="muted">Local Seattle prices across QFC, Safeway, Walmart Delivery &amp; Seattle neighborhood grocers.</p>
           </div>
-          <div class="head-actions">
+          <div class="head-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-secondary btn-sm" id="syncLiveBtn">Sync Live Prices</button>
             <button class="btn btn-ghost btn-sm" id="refreshAllBtn">Refresh</button>
           </div>
         </div>
+
+        <div class="source-banner" id="dataSourceBanner"></div>
 
         <div class="kpi-grid" id="kpiGrid"></div>
 
@@ -208,10 +211,18 @@
             <form id="quickTrackForm" class="form-stack">
               <div class="form-row-2">
                 <label>Item Name *
-                  <input type="text" name="name" id="qtName" required placeholder="e.g. Organic Honeycrisp Apples" />
+                  <input type="text" name="name" id="qtName" required placeholder="e.g. Fairlife Milk, Apple AirTag" />
                 </label>
                 <label>Brand
-                  <input type="text" name="brand" id="qtBrand" placeholder="e.g. Tillamook, Apple, Tide" />
+                  <input type="text" name="brand" id="qtBrand" placeholder="e.g. Fairlife, Apple, Tide" />
+                </label>
+              </div>
+              <div class="form-row-2">
+                <label>Variant / Option
+                  <input type="text" name="variant_label" id="qtVariant" placeholder="e.g. Whole Milk, 4-Pack, 256GB" />
+                </label>
+                <label>Product Group (links variants)
+                  <input type="text" name="product_group" id="qtGroup" placeholder="e.g. Fairlife Milk, Apple AirTag" />
                 </label>
               </div>
               <div class="form-row-3">
@@ -246,6 +257,10 @@
                   </select>
                 </label>
               </div>
+              <label class="toggle-chip" style="width:fit-content;">
+                <input type="checkbox" id="qtVariableWeight" />
+                <span>Sold by variable weight (e.g. produce/meat priced per lb)</span>
+              </label>
               <div class="form-row-2">
                 <label>Target Alert Price ($)
                   <input type="number" step="0.01" min="0.01" name="target_price" id="qtTarget" placeholder="Alert me when &le; $" />

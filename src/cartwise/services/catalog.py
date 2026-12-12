@@ -119,8 +119,8 @@ def list_items(
 
     if search.strip():
         like = f"%{search.strip()}%"
-        clauses.append("(i.name LIKE ? OR i.brand LIKE ? OR i.category LIKE ? OR i.upc LIKE ?)")
-        params.extend([like, like, like, like])
+        clauses.append("(i.name LIKE ? OR i.brand LIKE ? OR i.variant_label LIKE ? OR i.product_group LIKE ? OR i.category LIKE ? OR i.upc LIKE ?)")
+        params.extend([like, like, like, like, like, like])
     if category.strip() and category.lower() != "all":
         clauses.append("LOWER(i.category) = LOWER(?)")
         params.append(category.strip())
@@ -186,6 +186,14 @@ def get_item_detail(conn: sqlite3.Connection, item_id: int) -> dict[str, Any] | 
         (item_id,),
     ).fetchall()
     enriched["price_history"] = [dict(h) for h in history]
+    variants: list[dict[str, Any]] = []
+    if row["product_group"]:
+        sibs = conn.execute(
+            "SELECT * FROM items WHERE product_group = ? AND id != ? ORDER BY unit_size ASC, name ASC",
+            (row["product_group"], item_id),
+        ).fetchall()
+        variants = enrich_items_with_deals(conn, sibs)
+    enriched["sibling_variants"] = variants
     return enriched
 
 
@@ -193,16 +201,23 @@ def create_item(conn: sqlite3.Connection, payload: ItemCreate) -> dict[str, Any]
     now = _now_iso()
     cur = conn.execute(
         """
-        INSERT INTO items (name, brand, category, upc, unit_size, unit_name, image_url, target_price, is_favorite, notes, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO items (
+            name, brand, variant_label, product_group, category, upc,
+            unit_size, unit_name, is_variable_weight, image_url, target_price,
+            is_favorite, notes, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             payload.name.strip(),
             payload.brand.strip(),
+            payload.variant_label.strip(),
+            payload.product_group.strip(),
             payload.category.strip() or "Groceries",
             payload.upc.strip(),
             float(payload.unit_size),
             payload.unit_name.strip() or "ea",
+            1 if payload.is_variable_weight else 0,
             payload.image_url.strip(),
             payload.target_price,
             1 if payload.is_favorite else 0,
@@ -221,6 +236,8 @@ def update_item(conn: sqlite3.Connection, item_id: int, payload: ItemUpdate) -> 
     fields = payload.model_dump(exclude_unset=True)
     if "is_favorite" in fields and fields["is_favorite"] is not None:
         fields["is_favorite"] = 1 if fields["is_favorite"] else 0
+    if "is_variable_weight" in fields and fields["is_variable_weight"] is not None:
+        fields["is_variable_weight"] = 1 if fields["is_variable_weight"] else 0
     if fields:
         fields["updated_at"] = _now_iso()
         assignments = ", ".join(f"{k} = ?" for k in fields)
@@ -249,13 +266,17 @@ def upsert_store_price(conn: sqlite3.Connection, item_id: int, payload: PriceRec
     conn.execute(
         """
         INSERT INTO store_listings (
-            item_id, store_id, external_product_id, product_url, regular_price, sale_price,
+            item_id, store_id, external_product_id, product_url, variant_note,
+            listing_unit_size, listing_unit_name, regular_price, sale_price,
             promo_label, promo_type, promo_min_qty, promo_expires_at, in_stock, source, last_checked_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(item_id, store_id) DO UPDATE SET
             external_product_id = CASE WHEN excluded.external_product_id != '' THEN excluded.external_product_id ELSE store_listings.external_product_id END,
             product_url = CASE WHEN excluded.product_url != '' THEN excluded.product_url ELSE store_listings.product_url END,
+            variant_note = CASE WHEN excluded.variant_note != '' THEN excluded.variant_note ELSE store_listings.variant_note END,
+            listing_unit_size = COALESCE(excluded.listing_unit_size, store_listings.listing_unit_size),
+            listing_unit_name = CASE WHEN excluded.listing_unit_name != '' THEN excluded.listing_unit_name ELSE store_listings.listing_unit_name END,
             regular_price = excluded.regular_price,
             sale_price = excluded.sale_price,
             promo_label = excluded.promo_label,
@@ -271,6 +292,9 @@ def upsert_store_price(conn: sqlite3.Connection, item_id: int, payload: PriceRec
             payload.store_id,
             payload.external_product_id.strip(),
             payload.product_url.strip(),
+            payload.variant_note.strip(),
+            payload.listing_unit_size,
+            payload.listing_unit_name.strip(),
             reg,
             sale,
             payload.promo_label.strip(),
@@ -318,6 +342,11 @@ def get_dashboard_summary(conn: sqlite3.Connection) -> dict[str, Any]:
     alerts_triggered = [it for it in all_items if it["below_target"]]
     all_time_lows = [it for it in all_items if it["is_all_time_low"] and it["deal_score"] >= 15]
     top_deals = [it for it in all_items if it["deal_score"] >= 10][:8]
+    if not top_deals:
+        top_deals = [it for it in all_items if it["listings"]][:8]
+
+    live_items_count = sum(1 for it in all_items if it.get("has_live_price"))
+    sample_only_items_count = len(all_items) - live_items_count
 
     # Store win tally: which store has the best price most often
     store_wins: dict[str, dict[str, Any]] = {
@@ -335,6 +364,8 @@ def get_dashboard_summary(conn: sqlite3.Connection) -> dict[str, Any]:
 
     return {
         "total_items": len(all_items),
+        "live_items_count": live_items_count,
+        "sample_only_items_count": sample_only_items_count,
         "active_stores": len(stores),
         "active_deals_count": active_deals_count,
         "alerts_triggered_count": len(alerts_triggered),

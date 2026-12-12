@@ -30,10 +30,13 @@ CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     brand TEXT NOT NULL DEFAULT '',
+    variant_label TEXT NOT NULL DEFAULT '',
+    product_group TEXT NOT NULL DEFAULT '',
     category TEXT NOT NULL DEFAULT 'Groceries',
     upc TEXT NOT NULL DEFAULT '',
     unit_size REAL NOT NULL DEFAULT 1.0,
     unit_name TEXT NOT NULL DEFAULT 'ea',
+    is_variable_weight INTEGER NOT NULL DEFAULT 0,
     image_url TEXT NOT NULL DEFAULT '',
     target_price REAL,
     is_favorite INTEGER NOT NULL DEFAULT 0,
@@ -48,6 +51,9 @@ CREATE TABLE IF NOT EXISTS store_listings (
     store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
     external_product_id TEXT NOT NULL DEFAULT '',
     product_url TEXT NOT NULL DEFAULT '',
+    variant_note TEXT NOT NULL DEFAULT '',
+    listing_unit_size REAL,
+    listing_unit_name TEXT NOT NULL DEFAULT '',
     regular_price REAL NOT NULL,
     sale_price REAL,
     promo_label TEXT NOT NULL DEFAULT '',
@@ -116,12 +122,37 @@ def db_session(db_path: Path) -> Iterator[sqlite3.Connection]:
 def init_db(db_path: Path) -> None:
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
-        cols = {row["name"] for row in conn.execute("PRAGMA table_info(stores)").fetchall()}
-        migrations = [
-            ("city", "TEXT NOT NULL DEFAULT 'Seattle, WA'"),
-            ("neighborhood", "TEXT NOT NULL DEFAULT ''"),
-            ("fulfillment_mode", "TEXT NOT NULL DEFAULT 'in_store'"),
-        ]
-        for col_name, col_def in migrations:
-            if col_name not in cols:
-                conn.execute(f"ALTER TABLE stores ADD COLUMN {col_name} {col_def};")
+        _migrate_columns(
+            conn,
+            "stores",
+            [
+                ("city", "TEXT NOT NULL DEFAULT 'Seattle, WA'"),
+                ("neighborhood", "TEXT NOT NULL DEFAULT ''"),
+                ("fulfillment_mode", "TEXT NOT NULL DEFAULT 'in_store'"),
+            ],
+        )
+        _migrate_columns(
+            conn,
+            "items",
+            [
+                ("variant_label", "TEXT NOT NULL DEFAULT ''"),
+                ("product_group", "TEXT NOT NULL DEFAULT ''"),
+                ("is_variable_weight", "INTEGER NOT NULL DEFAULT 0"),
+            ],
+        )
+        _migrate_columns(
+            conn,
+            "store_listings",
+            [
+                ("variant_note", "TEXT NOT NULL DEFAULT ''"),
+                ("listing_unit_size", "REAL"),
+                ("listing_unit_name", "TEXT NOT NULL DEFAULT ''"),
+            ],
+        )
+
+
+def _migrate_columns(conn: sqlite3.Connection, table: str, migrations: list[tuple[str, str]]) -> None:
+    cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    for col_name, col_def in migrations:
+        if col_name not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")

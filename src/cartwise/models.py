@@ -50,10 +50,13 @@ class StoreUpdate(BaseModel):
 class ItemCreate(BaseModel):
     name: str = Field(min_length=1, max_length=180)
     brand: str = ""
+    variant_label: str = ""
+    product_group: str = ""
     category: str = "Groceries"
     upc: str = ""
     unit_size: float = Field(default=1.0, gt=0)
     unit_name: str = Field(default="ea", max_length=20)
+    is_variable_weight: bool = False
     image_url: str = ""
     target_price: Optional[float] = Field(default=None, gt=0)
     is_favorite: bool = False
@@ -63,10 +66,13 @@ class ItemCreate(BaseModel):
 class ItemUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=180)
     brand: Optional[str] = None
+    variant_label: Optional[str] = None
+    product_group: Optional[str] = None
     category: Optional[str] = None
     upc: Optional[str] = None
     unit_size: Optional[float] = Field(default=None, gt=0)
     unit_name: Optional[str] = None
+    is_variable_weight: Optional[bool] = None
     image_url: Optional[str] = None
     target_price: Optional[float] = None
     is_favorite: Optional[bool] = None
@@ -81,6 +87,9 @@ class PriceRecordCreate(BaseModel):
     promo_type: PromoType = "none"
     promo_min_qty: int = Field(default=1, ge=1)
     promo_expires_at: Optional[str] = None
+    variant_note: str = ""
+    listing_unit_size: Optional[float] = Field(default=None, gt=0)
+    listing_unit_name: str = ""
     product_url: str = ""
     external_product_id: str = ""
     in_stock: bool = True

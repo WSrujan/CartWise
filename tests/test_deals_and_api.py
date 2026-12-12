@@ -214,3 +214,81 @@ def test_seattle_only_guard_and_in_store_filter(tmp_path: Path):
         plan_slugs = {s["store_slug"] for s in in_store_basket["multi_store_plan"]["stores"]}
         assert "walmart" not in plan_slugs
 
+
+def test_variants_store_pack_sizes_promo_min_qty_and_sync(tmp_path: Path):
+    with _make_client(tmp_path, auto_seed=False) as client:
+        qfc = client.post("/api/stores", json={"name": "QFC", "zip_code": "98102"}).json()
+        walmart = client.post(
+            "/api/stores",
+            json={"name": "Walmart", "zip_code": "98101", "fulfillment_mode": "delivery"},
+        ).json()
+
+        # Two sibling variants in the same product_group
+        v1 = client.post(
+            "/api/items/quick",
+            json={
+                "item": {
+                    "name": "Sparkling Water 12-Pack",
+                    "brand": "LaCroix",
+                    "variant_label": "Lime 12-Pack",
+                    "product_group": "LaCroix 12pk",
+                    "category": "Beverages",
+                    "unit_size": 144.0,
+                    "unit_name": "fl oz",
+                },
+                "prices": [
+                    {
+                        "store_id": qfc["id"],
+                        "regular_price": 6.49,
+                        "sale_price": 4.00,
+                        "promo_label": "3 for $12",
+                        "promo_type": "multi_buy",
+                        "promo_min_qty": 3,
+                    },
+                    {
+                        "store_id": walmart["id"],
+                        "regular_price": 4.98,
+                        "listing_unit_size": 288.0,
+                        "listing_unit_name": "fl oz",
+                        "variant_note": "24-Pack bundle",
+                    },
+                ],
+            },
+        ).json()
+
+        client.post(
+            "/api/items/quick",
+            json={
+                "item": {
+                    "name": "Sparkling Water Grapefruit 12-Pack",
+                    "brand": "LaCroix",
+                    "variant_label": "Pamplemousse 12-Pack",
+                    "product_group": "LaCroix 12pk",
+                    "category": "Beverages",
+                    "unit_size": 144.0,
+                    "unit_name": "fl oz",
+                },
+                "prices": [{"store_id": qfc["id"], "regular_price": 5.99}],
+            },
+        )
+
+        detail = client.get(f"/api/items/{v1['id']}").json()
+        assert len(detail["sibling_variants"]) == 1
+        assert detail["best_unit_listing"]["store_name"] == "Walmart"
+        assert detail["best_unit_listing"]["effective_package_display"] == "288 fl oz"
+
+        # With qty=1, QFC's "3 for $12" promo_min_qty=3 is NOT met so Walmart ($4.98) beats QFC regular ($6.49)
+        b1 = client.post("/api/shopping-list", json={"item_id": v1["id"], "quantity": 1}).json()
+        assert b1["multi_store_plan"]["total"] == 4.98
+
+        # With qty=3, QFC's "3 for $12" promo IS met ($4.00 x 3 = $12.00 < $4.98 x 3 = $14.94)
+        b3 = client.patch(f"/api/shopping-list/{v1['id']}", json={"quantity": 3}).json()
+        assert b3["multi_store_plan"]["total"] == 12.00
+
+        # Live sync endpoint reports clearly when Kroger API keys are not set
+        sync_res = client.post("/api/adapters/sync").json()
+        assert sync_res["kroger_configured"] is False
+        assert sync_res["updated_count"] == 0
+        assert "sample data" in sync_res["message"].lower()
+
+

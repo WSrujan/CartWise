@@ -45,14 +45,23 @@ function money(val) {
 }
 
 let toastTimer = null;
-function showToast(msg) {
+function showToast(msg, isError = false) {
   const el = document.getElementById("toast");
   el.textContent = msg;
+  el.classList.toggle("error", isError);
   el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.hidden = true;
-  }, 3000);
+  }, 3500);
+}
+
+function sourceLabel(src) {
+  if (src === "seed") return { text: "Sample", cls: "badge-amber" };
+  if (src === "kroger_api") return { text: "QFC Live", cls: "badge-green" };
+  if (src === "url_import") return { text: "URL Live", cls: "badge-blue" };
+  if (src === "csv_import") return { text: "CSV", cls: "badge-muted" };
+  return { text: "Manual", cls: "badge-muted" };
 }
 
 function switchView(viewName) {
@@ -146,6 +155,22 @@ function populateCategorySelect(categories) {
 function renderDashboard() {
   const d = state.dashboard;
   if (!d) return;
+
+  const bannerEl = document.getElementById("dataSourceBanner");
+  const krogerConfigured = (state.adapters?.adapters || []).find((a) => a.key === "kroger_api")?.configured;
+  const liveCount = d.live_items_count ?? 0;
+  const sampleCount = d.sample_only_items_count ?? d.total_items ?? 0;
+  bannerEl.className = `source-banner ${liveCount > 0 && krogerConfigured ? "live" : ""}`;
+  bannerEl.innerHTML = `
+    <div>
+      <strong>Price Feed Status:</strong>
+      ${liveCount} live/custom item(s) &bull; ${sampleCount} sample starter item(s).
+      ${krogerConfigured ? "QFC Live API is connected." : "Starter prices are sample data until you connect free QFC/Kroger API keys or log/extract real prices."}
+    </div>
+    <button class="btn btn-ghost btn-xs" type="button" data-jump="settings">
+      ${krogerConfigured ? "API Settings" : "Connect Live QFC API"}
+    </button>
+  `;
 
   const kpiGrid = document.getElementById("kpiGrid");
   kpiGrid.innerHTML = `
@@ -247,18 +272,22 @@ function renderItemCard(item) {
       const promo = l.promo_label ? `<div class="promo-sub">${esc(l.promo_label)}</div>` : "";
       const discountChip = l.discount_pct >= 5 ? `<span class="badge badge-green">-${Math.round(l.discount_pct)}%</span>` : "";
       const deliveryChip = l.fulfillment_mode === "delivery" ? `<span class="badge badge-blue">Delivery</span>` : "";
+      const src = sourceLabel(l.source);
+      const srcChip = `<span class="badge ${src.cls}" title="Price source">${src.text}</span>`;
+      const packDiff = l.listing_unit_size ? ` &bull; ${esc(l.effective_package_display)}` : "";
+      const varNote = l.variant_note ? ` (${esc(l.variant_note)})` : "";
       return `
         <div class="store-price-row ${l.is_best_price ? "best" : ""}">
           <div class="store-name-tag">
             <span class="store-dot" style="background:${esc(l.store_color)}"></span>
             <div>
-              <div><strong>${esc(l.store_name)}</strong> ${discountChip} ${deliveryChip}</div>
-              ${promo}
+              <div><strong>${esc(l.store_name)}</strong> ${discountChip} ${deliveryChip} ${srcChip}</div>
+              ${promo || varNote ? `<div class="promo-sub">${esc(l.promo_label)}${esc(varNote)}</div>` : ""}
             </div>
           </div>
           <div class="price-col">
             <div>${regStrike}<span class="price-eff">${money(l.effective_price)}</span></div>
-            <div class="price-unit">${esc(l.unit_price_display)}</div>
+            <div class="price-unit">${esc(l.unit_price_display)}${packDiff}</div>
           </div>
         </div>
       `;
@@ -271,6 +300,8 @@ function renderItemCard(item) {
       <div class="item-top">
         <div>
           <span class="badge badge-muted">${esc(item.category)}</span>
+          ${item.variant_label ? `<span class="badge badge-blue">${esc(item.variant_label)}</span>` : ""}
+          ${item.is_variable_weight ? `<span class="badge badge-amber">Variable Weight</span>` : ""}
           <h3 class="item-title" data-open-item="${item.id}">${esc(item.name)}</h3>
           <div class="item-meta">${esc(item.brand || "Generic")} &bull; ${item.unit_size} ${esc(item.unit_name)}${item.target_price ? ` &bull; Target ${money(item.target_price)}` : ""}</div>
         </div>
@@ -393,7 +424,7 @@ function renderQuickTrackStoreInputs() {
   container.innerHTML = active
     .map(
       (s) => `
-        <div class="store-input-box" data-qt-store="${s.id}">
+        <div class="store-input-box" data-qt-store="${s.id}" data-qt-slug="${esc(s.slug)}">
           <div class="store-input-title">
             <span class="store-dot" style="background:${esc(s.color)}"></span>
             <span>${esc(s.name)}</span>
@@ -402,6 +433,11 @@ function renderQuickTrackStoreInputs() {
             <input type="number" step="0.01" min="0.01" placeholder="Regular $" class="qt-reg" />
             <input type="number" step="0.01" min="0.01" placeholder="Sale $ (opt)" class="qt-sale" />
             <input type="text" placeholder="Promo (e.g. Coupon)" class="qt-promo" />
+          </div>
+          <div class="form-row-3" style="margin-top:8px;">
+            <input type="text" placeholder="Variant / pack note (opt)" class="qt-varnote" />
+            <input type="number" step="0.01" min="0.01" placeholder="Store size (opt)" class="qt-size" />
+            <input type="text" placeholder="Store unit (oz, ct, lb)" class="qt-unit" />
           </div>
         </div>
       `
@@ -552,12 +588,21 @@ async function openItemModal(itemId) {
   document.getElementById("modalCategory").textContent = item.category;
   document.getElementById("modalTitle").textContent = item.name;
   document.getElementById("modalSubtitle").textContent =
-    `${item.brand || "Generic"} • ${item.unit_size} ${item.unit_name} • Low: ${money(item.history_stats?.min_price)} • Avg: ${money(item.history_stats?.avg_price)}`;
+    `${item.brand || "Generic"}${item.variant_label ? ` • ${item.variant_label}` : ""} • ${item.unit_size} ${item.unit_name} • Low: ${money(item.history_stats?.min_price)} • Avg: ${money(item.history_stats?.avg_price)}`;
 
   const activeStores = state.stores.filter((s) => s.is_active);
   const storeOptions = activeStores.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("");
+  const variantChips = (item.sibling_variants || []).length
+    ? `<div class="variant-chips">
+        <span class="pill-btn active">${esc(item.variant_label || item.name)}</span>
+        ${item.sibling_variants
+          .map((v) => `<button type="button" class="pill-btn" data-open-item="${v.id}">${esc(v.variant_label || v.name)} (${money(v.best_listing?.effective_price)})</button>`)
+          .join("")}
+      </div>`
+    : "";
 
   document.getElementById("modalBody").innerHTML = `
+    ${variantChips}
     <div class="chart-box">
       <div class="text-xs muted" style="margin-bottom:6px;">Price History Trend</div>
       ${renderPriceHistorySvg(item.price_history)}
@@ -566,21 +611,24 @@ async function openItemModal(itemId) {
     <div class="store-rows" style="margin-bottom:16px;">
       ${(item.listings || [])
         .map(
-          (l) => `
+          (l) => {
+            const src = sourceLabel(l.source);
+            return `
             <div class="store-price-row ${l.is_best_price ? "best" : ""}">
               <div class="store-name-tag">
                 <span class="store-dot" style="background:${esc(l.store_color)}"></span>
                 <div>
-                  <strong>${esc(l.store_name)}</strong>
-                  <div class="text-xs muted">${esc(l.promo_label || l.source)}</div>
+                  <strong>${esc(l.store_name)}</strong> <span class="badge ${src.cls}">${src.text}</span>
+                  <div class="text-xs muted">${esc(l.promo_label || l.variant_note || "Regular shelf price")}${l.promo_min_qty > 1 ? ` &bull; Min qty ${l.promo_min_qty}` : ""}</div>
                 </div>
               </div>
               <div class="price-col">
                 <div>${l.sale_price ? `<span class="price-reg-strike">${money(l.regular_price)}</span>` : ""}<span class="price-eff">${money(l.effective_price)}</span></div>
-                <div class="price-unit">${esc(l.unit_price_display)}</div>
+                <div class="price-unit">${esc(l.unit_price_display)}${l.listing_unit_size ? ` &bull; ${esc(l.effective_package_display)}` : ""}</div>
               </div>
             </div>
-          `
+          `;
+          }
         )
         .join("")}
     </div>
@@ -599,9 +647,9 @@ async function openItemModal(itemId) {
             <input type="number" step="0.01" min="0.01" id="mpSale" placeholder="Optional" />
           </label>
         </div>
-        <div class="form-row-2">
+        <div class="form-row-3">
           <label>Promo Label
-            <input type="text" id="mpPromo" placeholder="Digital Coupon, Rollback..." />
+            <input type="text" id="mpPromo" placeholder="Digital Coupon..." />
           </label>
           <label>Promo Type
             <select id="mpPromoType">
@@ -614,6 +662,20 @@ async function openItemModal(itemId) {
               <option value="bogo">BOGO</option>
               <option value="clearance">Clearance</option>
             </select>
+          </label>
+          <label>Min Qty
+            <input type="number" min="1" id="mpMinQty" value="1" />
+          </label>
+        </div>
+        <div class="form-row-3">
+          <label>Variant Note
+            <input type="text" id="mpVarNote" placeholder="e.g. 3 lb bag" />
+          </label>
+          <label>Store Size
+            <input type="number" step="0.01" min="0.01" id="mpSize" placeholder="Override" />
+          </label>
+          <label>Store Unit
+            <input type="text" id="mpUnit" placeholder="oz, ct, lb" />
           </label>
         </div>
         <button type="submit" class="btn btn-primary btn-sm">Update Price</button>
@@ -633,44 +695,76 @@ async function openItemModal(itemId) {
     </div>
   `;
 
+  const prefillModalPrice = () => {
+    const sid = Number(document.getElementById("mpStoreId").value);
+    const existing = (item.listings || []).find((l) => l.store_id === sid);
+    document.getElementById("mpReg").value = existing ? existing.regular_price : "";
+    document.getElementById("mpSale").value = existing?.sale_price ?? "";
+    document.getElementById("mpPromo").value = existing?.promo_label ?? "";
+    document.getElementById("mpPromoType").value = existing?.promo_type ?? "none";
+    document.getElementById("mpMinQty").value = existing?.promo_min_qty ?? 1;
+    document.getElementById("mpVarNote").value = existing?.variant_note ?? "";
+    document.getElementById("mpSize").value = existing?.listing_unit_size ?? "";
+    document.getElementById("mpUnit").value = existing?.listing_unit_name ?? "";
+  };
+  prefillModalPrice();
+  document.getElementById("mpStoreId").onchange = prefillModalPrice;
+
   document.getElementById("modalPriceForm").onsubmit = async (e) => {
     e.preventDefault();
-    const saleVal = document.getElementById("mpSale").value;
-    await api(`/api/items/${item.id}/prices`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        store_id: Number(document.getElementById("mpStoreId").value),
-        regular_price: Number(document.getElementById("mpReg").value),
-        sale_price: saleVal ? Number(saleVal) : null,
-        promo_label: document.getElementById("mpPromo").value,
-        promo_type: document.getElementById("mpPromoType").value,
-        source: "manual",
-      }),
-    });
-    showToast("Price updated and recorded in history");
-    await openItemModal(item.id);
-    await refreshVisibleData();
+    try {
+      const saleVal = document.getElementById("mpSale").value;
+      const sizeVal = document.getElementById("mpSize").value;
+      await api(`/api/items/${item.id}/prices`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          store_id: Number(document.getElementById("mpStoreId").value),
+          regular_price: Number(document.getElementById("mpReg").value),
+          sale_price: saleVal ? Number(saleVal) : null,
+          promo_label: document.getElementById("mpPromo").value,
+          promo_type: document.getElementById("mpPromoType").value,
+          promo_min_qty: Number(document.getElementById("mpMinQty").value || 1),
+          variant_note: document.getElementById("mpVarNote").value.trim(),
+          listing_unit_size: sizeVal ? Number(sizeVal) : null,
+          listing_unit_name: document.getElementById("mpUnit").value.trim(),
+          source: "manual",
+        }),
+      });
+      showToast("Price updated and recorded in history");
+      await openItemModal(item.id);
+      await refreshVisibleData();
+    } catch (err) {
+      showToast(err.message, true);
+    }
   };
 
   document.getElementById("modalTargetForm").onsubmit = async (e) => {
     e.preventDefault();
-    const tVal = document.getElementById("mtTarget").value;
-    await api(`/api/items/${item.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target_price: tVal ? Number(tVal) : null }),
-    });
-    showToast("Target price alert updated");
-    await openItemModal(item.id);
-    await refreshVisibleData();
+    try {
+      const tVal = document.getElementById("mtTarget").value;
+      await api(`/api/items/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_price: tVal ? Number(tVal) : null }),
+      });
+      showToast("Target price alert updated");
+      await openItemModal(item.id);
+      await refreshVisibleData();
+    } catch (err) {
+      showToast(err.message, true);
+    }
   };
 
   document.getElementById("modalDeleteBtn").onclick = async () => {
-    await api(`/api/items/${item.id}`, { method: "DELETE" });
-    document.getElementById("itemModal").hidden = true;
-    showToast("Item deleted");
-    await refreshVisibleData();
+    try {
+      await api(`/api/items/${item.id}`, { method: "DELETE" });
+      document.getElementById("itemModal").hidden = true;
+      showToast("Item deleted");
+      await refreshVisibleData();
+    } catch (err) {
+      showToast(err.message, true);
+    }
   };
 
   document.getElementById("itemModal").hidden = false;
@@ -690,6 +784,21 @@ function bindEvents() {
   });
 
   document.getElementById("quickAddTopBtn").addEventListener("click", () => switchView("import"));
+  document.getElementById("syncLiveBtn").addEventListener("click", async () => {
+    const btn = document.getElementById("syncLiveBtn");
+    btn.disabled = true;
+    btn.textContent = "Syncing...";
+    try {
+      const res = await api("/api/adapters/sync", { method: "POST" });
+      await refreshVisibleData();
+      showToast(res.message, !res.kroger_configured && res.updated_count === 0);
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Sync Live Prices";
+    }
+  });
   document.getElementById("refreshAllBtn").addEventListener("click", async () => {
     await refreshVisibleData();
     showToast("Refreshed deals & prices");
@@ -900,46 +1009,59 @@ function bindEvents() {
   // Quick Track Form
   document.getElementById("quickTrackForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const prices = [];
-    const productUrl = document.getElementById("qtUrl").value.trim();
-    document.querySelectorAll("[data-qt-store]").forEach((box) => {
-      const reg = box.querySelector(".qt-reg").value;
-      if (!reg) return;
-      const sale = box.querySelector(".qt-sale").value;
-      const promo = box.querySelector(".qt-promo").value.trim();
-      prices.push({
-        store_id: Number(box.dataset.qtStore),
-        regular_price: Number(reg),
-        sale_price: sale ? Number(sale) : null,
-        promo_label: promo,
-        promo_type: sale ? "sale" : "none",
-        product_url: productUrl,
-        source: "manual",
+    try {
+      const prices = [];
+      const productUrl = document.getElementById("qtUrl").value.trim();
+      document.querySelectorAll("[data-qt-store]").forEach((box) => {
+        const reg = box.querySelector(".qt-reg").value;
+        if (!reg) return;
+        const sale = box.querySelector(".qt-sale").value;
+        const promo = box.querySelector(".qt-promo").value.trim();
+        const varNote = box.querySelector(".qt-varnote").value.trim();
+        const storeSize = box.querySelector(".qt-size").value;
+        const storeUnit = box.querySelector(".qt-unit").value.trim();
+        prices.push({
+          store_id: Number(box.dataset.qtStore),
+          regular_price: Number(reg),
+          sale_price: sale ? Number(sale) : null,
+          promo_label: promo,
+          promo_type: sale ? "sale" : "none",
+          variant_note: varNote,
+          listing_unit_size: storeSize ? Number(storeSize) : null,
+          listing_unit_name: storeUnit,
+          product_url: productUrl,
+          source: "manual",
+        });
       });
-    });
 
-    const targetVal = document.getElementById("qtTarget").value;
-    await api("/api/items/quick", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        item: {
-          name: document.getElementById("qtName").value.trim(),
-          brand: document.getElementById("qtBrand").value.trim(),
-          category: document.getElementById("qtCategory").value,
-          unit_size: Number(document.getElementById("qtUnitSize").value || 1),
-          unit_name: document.getElementById("qtUnitName").value,
-          target_price: targetVal ? Number(targetVal) : null,
-        },
-        prices,
-      }),
-    });
+      const targetVal = document.getElementById("qtTarget").value;
+      await api("/api/items/quick", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          item: {
+            name: document.getElementById("qtName").value.trim(),
+            brand: document.getElementById("qtBrand").value.trim(),
+            variant_label: document.getElementById("qtVariant").value.trim(),
+            product_group: document.getElementById("qtGroup").value.trim(),
+            category: document.getElementById("qtCategory").value,
+            unit_size: Number(document.getElementById("qtUnitSize").value || 1),
+            unit_name: document.getElementById("qtUnitName").value,
+            is_variable_weight: document.getElementById("qtVariableWeight").checked,
+            target_price: targetVal ? Number(targetVal) : null,
+          },
+          prices,
+        }),
+      });
 
-    e.target.reset();
-    document.getElementById("qtUnitSize").value = "1";
-    showToast("Item tracked!");
-    await refreshVisibleData();
-    switchView("catalog");
+      e.target.reset();
+      document.getElementById("qtUnitSize").value = "1";
+      showToast("Item tracked!");
+      await refreshVisibleData();
+      switchView("catalog");
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
 
   // URL Extractor
@@ -967,8 +1089,10 @@ function bindEvents() {
         <p class="text-sm" style="margin:6px 0 0;"><strong>${esc(res.name || "Untitled")}</strong> &mdash; ${res.price ? money(res.price) : "Price not detected"}</p>
       `;
       if (res.price) {
-        const firstInput = document.querySelector(".qt-reg");
-        if (firstInput) firstInput.value = res.price;
+        const domain = (res.domain || "").toLowerCase();
+        const boxes = Array.from(document.querySelectorAll("[data-qt-store]"));
+        const matchedBox = boxes.find((b) => domain.includes((b.dataset.qtSlug || "").replace("-", ""))) || boxes[0];
+        if (matchedBox) matchedBox.querySelector(".qt-reg").value = res.price;
       }
     } catch (err) {
       out.innerHTML = `<p class="text-xs" style="color:#fda4af;">${esc(err.message)}</p>`;
@@ -1018,13 +1142,18 @@ function bindEvents() {
   document.getElementById("csvUploadInput").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const form = new FormData();
-    form.append("file", file);
-    const res = await fetch("/api/import/csv", { method: "POST", body: form });
-    const data = await res.json();
-    document.getElementById("csvImportStatus").innerHTML =
-      `<p class="text-sm" style="color:#34d399;">Imported ${data.created_items} new item(s) and ${data.updated_prices} store price(s).</p>`;
-    await refreshVisibleData();
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const data = await api("/api/import/csv", { method: "POST", body: form });
+      document.getElementById("csvImportStatus").innerHTML =
+        `<p class="text-sm" style="color:#34d399;">Imported ${data.created_items} new item(s) and ${data.updated_prices} store price(s).</p>`;
+      await refreshVisibleData();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      e.target.value = "";
+    }
   });
 
   // Add Custom Store
@@ -1055,20 +1184,25 @@ function bindEvents() {
   // Adapter Settings
   document.getElementById("adapterConfigForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    await api("/api/adapters/config", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        default_zip: document.getElementById("cfgZip").value,
-        seattle_only_mode: document.getElementById("cfgSeattleOnly").checked,
-        kroger_chain: document.getElementById("cfgChain").value,
-        kroger_client_id: document.getElementById("cfgKrogerId").value.trim(),
-        kroger_client_secret: document.getElementById("cfgKrogerSecret").value.trim(),
-      }),
-    });
-    document.getElementById("cfgKrogerSecret").value = "";
-    await loadAdaptersStatus();
-    showToast("Seattle settings saved locally");
+    try {
+      await api("/api/adapters/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          default_zip: document.getElementById("cfgZip").value,
+          seattle_only_mode: document.getElementById("cfgSeattleOnly").checked,
+          kroger_chain: document.getElementById("cfgChain").value,
+          kroger_client_id: document.getElementById("cfgKrogerId").value.trim(),
+          kroger_client_secret: document.getElementById("cfgKrogerSecret").value.trim(),
+        }),
+      });
+      document.getElementById("cfgKrogerSecret").value = "";
+      await loadAdaptersStatus();
+      await loadDashboard();
+      showToast("Seattle settings saved locally");
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
 }
 
