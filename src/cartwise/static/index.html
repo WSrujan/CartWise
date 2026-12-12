@@ -47,8 +47,8 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="zip-pill" id="sidebarZip">ZIP: 98101</div>
-        <div class="sidebar-hint">QFC &bull; Safeway &bull; Walmart + More</div>
+        <div class="zip-pill" id="sidebarZip">Seattle &bull; 98101</div>
+        <div class="sidebar-hint">Seattle City Only &bull; No Out-of-Town Trips</div>
       </div>
     </aside>
 
@@ -76,8 +76,8 @@
       <section class="view active" id="view-deals">
         <div class="page-head">
           <div>
-            <h1>Better Deals &amp; Price Drops</h1>
-            <p class="muted">Cross-store savings across QFC, Safeway, Walmart &amp; your custom retailers.</p>
+            <h1>Seattle Better Deals &amp; Price Drops</h1>
+            <p class="muted">Local Seattle prices across QFC, Safeway, Walmart Delivery &amp; Seattle neighborhood grocers.</p>
           </div>
           <div class="head-actions">
             <button class="btn btn-ghost btn-sm" id="refreshAllBtn">Refresh</button>
@@ -140,6 +140,10 @@
               <input type="checkbox" id="favoritesOnlyToggle" />
               <span>Favorites</span>
             </label>
+            <label class="toggle-chip">
+              <input type="checkbox" id="catalogInStoreToggle" />
+              <span>In-Store Seattle Only</span>
+            </label>
           </div>
         </div>
 
@@ -151,9 +155,13 @@
       <section class="view" id="view-basket">
         <div class="page-head">
           <div>
-            <h1>Smart Basket Optimizer</h1>
-            <p class="muted">See whether one-stop shopping or splitting across stores saves you more.</p>
+            <h1>Seattle Smart Basket Optimizer</h1>
+            <p class="muted">Compare one-stop vs. splitting across Seattle stores without leaving the city.</p>
           </div>
+          <label class="toggle-chip">
+            <input type="checkbox" id="basketInStoreToggle" />
+            <span>In-Store Seattle Only (skip delivery)</span>
+          </label>
         </div>
 
         <div class="optimizer-banner" id="optimizerBanner"></div>
@@ -316,39 +324,50 @@
             </div>
             <div id="storesManageList" class="stores-manage-list"></div>
 
-            <div class="divider">Quick-Add Popular Stores</div>
+            <div class="divider">Quick-Add Seattle Stores</div>
             <div class="preset-chips" id="presetStores"></div>
 
-            <div class="divider">Add Any Custom Store</div>
+            <div class="divider">Add Any Seattle Store</div>
             <form id="addStoreForm" class="form-stack">
               <div class="form-row-2">
                 <label>Store Name *
-                  <input type="text" id="newStoreName" required placeholder="e.g. Costco, Best Buy, Trader Joe's" />
+                  <input type="text" id="newStoreName" required placeholder="e.g. Metropolitan Market, Uwajimaya" />
                 </label>
-                <label>Location / Branch
-                  <input type="text" id="newStoreLabel" placeholder="e.g. Seattle Warehouse #1" />
+                <label>Seattle Branch / Location
+                  <input type="text" id="newStoreLabel" placeholder="e.g. Lower Queen Anne / ID" />
                 </label>
               </div>
-              <div class="form-row-2">
-                <label>ZIP Code
-                  <input type="text" id="newStoreZip" value="98101" />
+              <div class="form-row-3">
+                <label>Seattle Neighborhood ZIP
+                  <select id="newStoreZip"></select>
+                </label>
+                <label>Fulfillment
+                  <select id="newStoreFulfillment">
+                    <option value="in_store">In-Store (Seattle)</option>
+                    <option value="both">In-Store + Delivery</option>
+                    <option value="delivery">Delivery Only</option>
+                  </select>
                 </label>
                 <label>Badge Color
                   <input type="color" id="newStoreColor" value="#10b981" />
                 </label>
               </div>
-              <button type="submit" class="btn btn-primary btn-sm">Add Store</button>
+              <button type="submit" class="btn btn-primary btn-sm">Add Seattle Store</button>
             </form>
           </div>
 
           <div class="form-stack">
             <div class="panel">
               <div class="panel-head">
-                <h2>Region &amp; Kroger/QFC API Settings</h2>
+                <h2>Seattle Neighborhood &amp; Kroger/QFC API</h2>
               </div>
               <form id="adapterConfigForm" class="form-stack">
-                <label>Default ZIP Code
-                  <input type="text" id="cfgZip" placeholder="98101" />
+                <label>Your Seattle Neighborhood (ZIP)
+                  <select id="cfgZip"></select>
+                </label>
+                <label class="toggle-chip" style="width:fit-content;">
+                  <input type="checkbox" id="cfgSeattleOnly" checked />
+                  <span>Seattle-Only Mode (block non-Seattle store ZIPs)</span>
                 </label>
                 <label>Kroger Chain
                   <select id="cfgChain">

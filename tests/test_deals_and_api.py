@@ -10,6 +10,7 @@ from cartwise.adapters.kroger import parse_size_string
 from cartwise.adapters.url_extractor import parse_html_product_metadata
 from cartwise.app import create_app
 from cartwise.config import Settings
+from cartwise.seattle import is_seattle_zip
 from cartwise.services.deals import compute_unit_price, normalize_unit
 
 
@@ -106,9 +107,9 @@ def test_seeded_dashboard_catalog_and_basket(tmp_path: Path):
 
 def test_item_lifecycle_price_history_alerts_and_custom_store(tmp_path: Path):
     with _make_client(tmp_path, auto_seed=False) as client:
-        # Create two stores: QFC and Costco
-        s1 = client.post("/api/stores", json={"name": "QFC", "color": "#00529B"}).json()
-        s2 = client.post("/api/stores", json={"name": "Costco", "color": "#005DAA"}).json()
+        # Create two Seattle stores: QFC and Costco SoDo
+        s1 = client.post("/api/stores", json={"name": "QFC", "color": "#00529B", "zip_code": "98102"}).json()
+        s2 = client.post("/api/stores", json={"name": "Costco", "color": "#005DAA", "zip_code": "98134"}).json()
 
         # Quick-create an item with target price $10.00
         created = client.post(
@@ -181,3 +182,35 @@ def test_csv_roundtrip_and_adapter_secret_masking(tmp_path: Path):
         assert body["settings"]["default_zip"] == "98109"
         assert body["settings"]["has_kroger_secret"] is True
         assert "super-secret-value" not in cfg_res.text
+
+
+def test_seattle_only_guard_and_in_store_filter(tmp_path: Path):
+    assert is_seattle_zip("98101") is True
+    assert is_seattle_zip("98107") is True
+    assert is_seattle_zip("98004") is False  # Bellevue
+    assert is_seattle_zip("98188") is False  # SeaTac
+
+    with _make_client(tmp_path, auto_seed=True) as client:
+        seattle_info = client.get("/api/seattle/info").json()
+        assert seattle_info["city"] == "Seattle, WA"
+        assert any(n["zip_code"] == "98107" for n in seattle_info["neighborhoods"])
+
+        # All default stores should be in Seattle
+        stores = client.get("/api/stores").json()["stores"]
+        assert all(s["in_seattle_city"] for s in stores)
+        walmart = next(s for s in stores if s["slug"] == "walmart")
+        assert walmart["fulfillment_mode"] == "delivery"
+
+        # Non-Seattle store ZIP should be rejected in Seattle-only mode
+        rejected = client.post(
+            "/api/stores",
+            json={"name": "Bellevue Grocer", "zip_code": "98004"},
+        )
+        assert rejected.status_code == 400
+
+        # In-store Seattle only basket excludes delivery-only Walmart
+        in_store_basket = client.get("/api/shopping-list?in_store_only=true").json()
+        assert in_store_basket["in_store_only"] is True
+        plan_slugs = {s["store_slug"] for s in in_store_basket["multi_store_plan"]["stores"]}
+        assert "walmart" not in plan_slugs
+

@@ -17,7 +17,10 @@ CREATE TABLE IF NOT EXISTS stores (
     color TEXT NOT NULL DEFAULT '#2563EB',
     website_url TEXT NOT NULL DEFAULT '',
     zip_code TEXT NOT NULL DEFAULT '98101',
+    city TEXT NOT NULL DEFAULT 'Seattle, WA',
+    neighborhood TEXT NOT NULL DEFAULT '',
     store_location_label TEXT NOT NULL DEFAULT '',
+    fulfillment_mode TEXT NOT NULL DEFAULT 'in_store',
     adapter_type TEXT NOT NULL DEFAULT 'manual',
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
@@ -113,3 +116,12 @@ def db_session(db_path: Path) -> Iterator[sqlite3.Connection]:
 def init_db(db_path: Path) -> None:
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(stores)").fetchall()}
+        migrations = [
+            ("city", "TEXT NOT NULL DEFAULT 'Seattle, WA'"),
+            ("neighborhood", "TEXT NOT NULL DEFAULT ''"),
+            ("fulfillment_mode", "TEXT NOT NULL DEFAULT 'in_store'"),
+        ]
+        for col_name, col_def in migrations:
+            if col_name not in cols:
+                conn.execute(f"ALTER TABLE stores ADD COLUMN {col_name} {col_def};")

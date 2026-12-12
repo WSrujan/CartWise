@@ -30,6 +30,7 @@ from cartwise.models import (
     UrlExtractRequest,
 )
 from cartwise.seed import seed_database_if_empty
+from cartwise.seattle import SEATTLE_NEIGHBORHOODS, SEATTLE_STORE_PRESETS, is_seattle_zip, neighborhood_for_zip
 from cartwise.services.catalog import (
     create_item,
     create_store,
@@ -106,6 +107,14 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
         with db_session(cfg.db_path) as conn:
             return get_dashboard_summary(conn)
 
+    @app.get("/api/seattle/info")
+    def api_seattle_info():
+        return {
+            "city": "Seattle, WA",
+            "neighborhoods": SEATTLE_NEIGHBORHOODS,
+            "presets": SEATTLE_STORE_PRESETS,
+        }
+
     # --- Stores ---
     @app.get("/api/stores")
     def api_list_stores(active_only: bool = False):
@@ -115,6 +124,16 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
     @app.post("/api/stores", status_code=201)
     def api_create_store(payload: StoreCreate):
         with db_session(cfg.db_path) as conn:
+            db_settings = _get_app_settings_map(conn)
+            seattle_only = db_settings.get("seattle_only_mode", "true").lower() == "true"
+            if seattle_only and not is_seattle_zip(payload.zip_code):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Seattle-only mode is active: ZIP {payload.zip_code} is outside Seattle city limits. "
+                        "Use a Seattle ZIP (e.g. 98101–98199) or disable Seattle-only mode in Stores & APIs."
+                    ),
+                )
             return create_store(conn, payload)
 
     @app.patch("/api/stores/{store_id}")
@@ -134,6 +153,7 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
         deals_only: bool = False,
         favorites_only: bool = False,
         alerts_only: bool = False,
+        in_store_only: bool = False,
         sort_by: str = Query(default="deal_score", pattern="^(deal_score|lowest_price|biggest_savings|name)$"),
     ):
         with db_session(cfg.db_path) as conn:
@@ -145,6 +165,7 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
                 deals_only=deals_only,
                 favorites_only=favorites_only,
                 alerts_only=alerts_only,
+                in_store_only=in_store_only,
                 sort_by=sort_by,
             )
             return {"items": items, "count": len(items)}
@@ -196,9 +217,9 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
 
     # --- Shopping List & Basket Optimizer ---
     @app.get("/api/shopping-list")
-    def api_get_shopping_list():
+    def api_get_shopping_list(in_store_only: bool = False):
         with db_session(cfg.db_path) as conn:
-            return optimize_shopping_list(conn)
+            return optimize_shopping_list(conn, in_store_only=in_store_only)
 
     @app.post("/api/shopping-list", status_code=201)
     def api_add_to_shopping_list(payload: ShoppingListAdd):
@@ -244,9 +265,13 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
             db_settings = _get_app_settings_map(conn)
         kroger = _build_kroger_adapter(cfg, db_settings)
         k_status = kroger.status()
+        default_zip = db_settings.get("default_zip") or cfg.default_zip
+        seattle_only = db_settings.get("seattle_only_mode", "true").lower() == "true"
         return {
             "settings": {
-                "default_zip": db_settings.get("default_zip") or cfg.default_zip,
+                "default_zip": default_zip,
+                "neighborhood": neighborhood_for_zip(default_zip),
+                "seattle_only_mode": seattle_only,
                 "kroger_chain": db_settings.get("kroger_chain") or cfg.kroger_chain,
                 "kroger_location_id": db_settings.get("kroger_location_id", ""),
                 "kroger_client_id": db_settings.get("kroger_client_id") or cfg.kroger_client_id,
@@ -291,15 +316,19 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
             for k, v in updates.items():
                 if v is None:
                     continue
-                if k == "kroger_client_secret" and v.strip() == "":
-                    continue
+                if k == "seattle_only_mode":
+                    val = "true" if bool(v) else "false"
+                else:
+                    val = str(v).strip()
+                    if k == "kroger_client_secret" and val == "":
+                        continue
                 conn.execute(
                     """
                     INSERT INTO app_settings (key, value, updated_at)
                     VALUES (?, ?, ?)
                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
                     """,
-                    (k, v.strip(), now),
+                    (k, val, now),
                 )
         return api_adapters_status()
 

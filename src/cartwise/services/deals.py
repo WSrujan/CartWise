@@ -68,21 +68,28 @@ def effective_price_of(regular_price: float, sale_price: float | None) -> float:
     return round(float(regular_price), 2)
 
 
-def enrich_items_with_deals(conn: sqlite3.Connection, item_rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+def enrich_items_with_deals(
+    conn: sqlite3.Connection,
+    item_rows: list[sqlite3.Row],
+    *,
+    in_store_only: bool = False,
+) -> list[dict[str, Any]]:
     """Attach store listings, unit prices, historical stats, alerts, and deal scores."""
     if not item_rows:
         return []
 
     item_ids = [r["id"] for r in item_rows]
     placeholders = ",".join("?" for _ in item_ids)
+    fulfillment_clause = "AND s.fulfillment_mode != 'delivery'" if in_store_only else ""
 
     listing_rows = conn.execute(
         f"""
         SELECT sl.*, s.name AS store_name, s.slug AS store_slug, s.color AS store_color,
-               s.store_location_label, s.is_active AS store_active
+               s.store_location_label, s.city AS store_city, s.neighborhood AS store_neighborhood,
+               s.fulfillment_mode, s.is_active AS store_active
         FROM store_listings sl
         JOIN stores s ON s.id = sl.store_id
-        WHERE sl.item_id IN ({placeholders}) AND s.is_active = 1
+        WHERE sl.item_id IN ({placeholders}) AND s.is_active = 1 {fulfillment_clause}
         ORDER BY COALESCE(CASE WHEN sl.sale_price IS NOT NULL AND sl.sale_price < sl.regular_price THEN sl.sale_price ELSE sl.regular_price END, sl.regular_price) ASC
         """,
         item_ids,
@@ -127,6 +134,9 @@ def enrich_items_with_deals(conn: sqlite3.Connection, item_rows: list[sqlite3.Ro
                 "store_slug": lr["store_slug"],
                 "store_color": lr["store_color"],
                 "store_location_label": lr["store_location_label"],
+                "store_city": lr["store_city"],
+                "store_neighborhood": lr["store_neighborhood"],
+                "fulfillment_mode": lr["fulfillment_mode"],
                 "regular_price": reg,
                 "sale_price": sale,
                 "effective_price": eff,
@@ -239,11 +249,14 @@ def enrich_items_with_deals(conn: sqlite3.Connection, item_rows: list[sqlite3.Ro
     return enriched
 
 
-def optimize_shopping_list(conn: sqlite3.Connection) -> dict[str, Any]:
+def optimize_shopping_list(conn: sqlite3.Connection, *, in_store_only: bool = False) -> dict[str, Any]:
     """Compare single-store shopping vs optimal multi-store split for the user's basket."""
+    fulfillment_clause = "AND fulfillment_mode != 'delivery'" if in_store_only else ""
     stores = [
         dict(r)
-        for r in conn.execute("SELECT * FROM stores WHERE is_active = 1 ORDER BY id ASC").fetchall()
+        for r in conn.execute(
+            f"SELECT * FROM stores WHERE is_active = 1 {fulfillment_clause} ORDER BY id ASC"
+        ).fetchall()
     ]
     list_rows = conn.execute(
         """
@@ -258,6 +271,7 @@ def optimize_shopping_list(conn: sqlite3.Connection) -> dict[str, Any]:
         return {
             "item_count": 0,
             "unchecked_count": 0,
+            "in_store_only": in_store_only,
             "items": [],
             "multi_store_plan": {"total": 0.0, "stores": [], "regular_baseline_total": 0.0, "savings_vs_regular": 0.0},
             "single_store_options": [],
@@ -266,7 +280,7 @@ def optimize_shopping_list(conn: sqlite3.Connection) -> dict[str, Any]:
             "recommendation": "Add items to your shopping list to calculate single-store vs multi-store savings.",
         }
 
-    enriched = enrich_items_with_deals(conn, list_rows)
+    enriched = enrich_items_with_deals(conn, list_rows, in_store_only=in_store_only)
     enriched_by_id = {e["id"]: e for e in enriched}
 
     active_items = []
@@ -373,6 +387,7 @@ def optimize_shopping_list(conn: sqlite3.Connection) -> dict[str, Any]:
     return {
         "item_count": len(active_items),
         "unchecked_count": sum(1 for it in active_items if not it["list_checked"]),
+        "in_store_only": in_store_only,
         "items": active_items,
         "multi_store_plan": {
             "total": multi_total,

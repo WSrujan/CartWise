@@ -1,6 +1,7 @@
 const state = {
   view: "deals",
   stores: [],
+  seattle: { neighborhoods: [], presets: [] },
   dashboard: null,
   items: [],
   basket: null,
@@ -12,17 +13,10 @@ const state = {
     sort_by: "deal_score",
     deals_only: false,
     favorites_only: false,
+    in_store_only: false,
   },
+  basketInStoreOnly: false,
 };
-
-const PRESET_STORES = [
-  { name: "Fred Meyer", color: "#D22630", website_url: "https://www.fredmeyer.com", adapter_type: "kroger_api" },
-  { name: "Target", color: "#CC0000", website_url: "https://www.target.com", adapter_type: "url_scrape" },
-  { name: "Costco", color: "#005DAA", website_url: "https://www.costco.com", adapter_type: "manual" },
-  { name: "Trader Joe's", color: "#C8102E", website_url: "https://www.traderjoes.com", adapter_type: "manual" },
-  { name: "Amazon", color: "#FF9900", website_url: "https://www.amazon.com", adapter_type: "url_scrape" },
-  { name: "Best Buy", color: "#0046BE", website_url: "https://www.bestbuy.com", adapter_type: "url_scrape" },
-];
 
 async function api(path, options = {}) {
   const res = await fetch(path, options);
@@ -79,8 +73,19 @@ function switchView(viewName) {
 }
 
 async function loadAllInitial() {
+  await loadSeattleInfo();
   await Promise.all([loadStores(), loadDashboard(), loadBasket(), loadAdaptersStatus()]);
   renderQuickTrackStoreInputs();
+}
+
+async function loadSeattleInfo() {
+  const info = await api("/api/seattle/info");
+  state.seattle = info;
+  const optionsHtml = (info.neighborhoods || [])
+    .map((n) => `<option value="${esc(n.zip_code)}">${esc(n.zip_code)} &mdash; ${esc(n.name)}</option>`)
+    .join("");
+  document.getElementById("cfgZip").innerHTML = optionsHtml;
+  document.getElementById("newStoreZip").innerHTML = optionsHtml;
 }
 
 async function loadStores() {
@@ -104,6 +109,7 @@ async function loadCatalog() {
   if (state.filters.store !== "all") p.set("store", state.filters.store);
   if (state.filters.deals_only) p.set("deals_only", "true");
   if (state.filters.favorites_only) p.set("favorites_only", "true");
+  if (state.filters.in_store_only) p.set("in_store_only", "true");
   p.set("sort_by", state.filters.sort_by);
 
   const data = await api(`/api/items?${p.toString()}`);
@@ -112,7 +118,8 @@ async function loadCatalog() {
 }
 
 async function loadBasket() {
-  const data = await api("/api/shopping-list");
+  const qs = state.basketInStoreOnly ? "?in_store_only=true" : "";
+  const data = await api(`/api/shopping-list${qs}`);
   state.basket = data;
   document.getElementById("basketBadge").textContent = data.unchecked_count ?? data.item_count ?? 0;
   renderBasket();
@@ -239,12 +246,13 @@ function renderItemCard(item) {
         : "";
       const promo = l.promo_label ? `<div class="promo-sub">${esc(l.promo_label)}</div>` : "";
       const discountChip = l.discount_pct >= 5 ? `<span class="badge badge-green">-${Math.round(l.discount_pct)}%</span>` : "";
+      const deliveryChip = l.fulfillment_mode === "delivery" ? `<span class="badge badge-blue">Delivery</span>` : "";
       return `
         <div class="store-price-row ${l.is_best_price ? "best" : ""}">
           <div class="store-name-tag">
             <span class="store-dot" style="background:${esc(l.store_color)}"></span>
             <div>
-              <div><strong>${esc(l.store_name)}</strong> ${discountChip}</div>
+              <div><strong>${esc(l.store_name)}</strong> ${discountChip} ${deliveryChip}</div>
               ${promo}
             </div>
           </div>
@@ -405,22 +413,27 @@ function renderStoresManage() {
   const listEl = document.getElementById("storesManageList");
   listEl.innerHTML = state.stores
     .map(
-      (s) => `
+      (s) => {
+        const modeBadge = s.fulfillment_mode === "delivery"
+          ? `<span class="badge badge-blue">Delivery</span>`
+          : `<span class="badge badge-green">In-Store</span>`;
+        return `
         <div class="store-manage-row">
           <div>
-            <strong><span class="store-dot" style="display:inline-block;background:${esc(s.color)};margin-right:6px;"></span>${esc(s.name)}</strong>
-            <div class="text-xs muted">${esc(s.store_location_label || s.website_url)} &bull; ZIP ${esc(s.zip_code)}</div>
+            <strong><span class="store-dot" style="display:inline-block;background:${esc(s.color)};margin-right:6px;"></span>${esc(s.name)}</strong> ${modeBadge}
+            <div class="text-xs muted">${esc(s.store_location_label || s.website_url)} &bull; ${esc(s.neighborhood || "Seattle")} (${esc(s.zip_code)})</div>
           </div>
           <button class="btn ${s.is_active ? "btn-secondary" : "btn-ghost"} btn-xs" data-toggle-store="${s.id}" data-active="${s.is_active ? "1" : "0"}">
             ${s.is_active ? "Active" : "Paused"}
           </button>
         </div>
-      `
+      `;
+      }
     )
     .join("");
 
   const existingNames = new Set(state.stores.map((s) => s.name.toLowerCase()));
-  document.getElementById("presetStores").innerHTML = PRESET_STORES.map((p) => {
+  document.getElementById("presetStores").innerHTML = (state.seattle.presets || []).map((p) => {
     const added = existingNames.has(p.name.toLowerCase());
     return `<button class="pill-btn ${added ? "active" : ""}" data-add-preset="${esc(p.name)}" ${added ? "disabled" : ""}>${added ? "&#10003; " : "+ "}${esc(p.name)}</button>`;
   }).join("");
@@ -430,8 +443,9 @@ function renderAdapterStatus() {
   const d = state.adapters;
   if (!d) return;
   const s = d.settings || {};
-  document.getElementById("sidebarZip").textContent = `ZIP: ${s.default_zip || "98101"}`;
+  document.getElementById("sidebarZip").textContent = `Seattle • ${s.default_zip || "98101"}`;
   document.getElementById("cfgZip").value = s.default_zip || "98101";
+  document.getElementById("cfgSeattleOnly").checked = s.seattle_only_mode !== false;
   document.getElementById("cfgChain").value = s.kroger_chain || "QFC";
   document.getElementById("cfgKrogerId").value = s.kroger_client_id || "";
   document.getElementById("cfgKrogerSecret").placeholder = s.has_kroger_secret
@@ -714,6 +728,16 @@ function bindEvents() {
     loadCatalog();
   });
 
+  document.getElementById("catalogInStoreToggle").addEventListener("change", (e) => {
+    state.filters.in_store_only = e.target.checked;
+    loadCatalog();
+  });
+
+  document.getElementById("basketInStoreToggle").addEventListener("change", (e) => {
+    state.basketInStoreOnly = e.target.checked;
+    loadBasket();
+  });
+
   document.getElementById("closeModalBtn").addEventListener("click", () => {
     document.getElementById("itemModal").hidden = true;
   });
@@ -806,19 +830,20 @@ function bindEvents() {
 
     const presetBtn = e.target.closest("[data-add-preset]");
     if (presetBtn) {
-      const preset = PRESET_STORES.find((p) => p.name === presetBtn.dataset.addPreset);
+      const preset = (state.seattle.presets || []).find((p) => p.name === presetBtn.dataset.addPreset);
       if (!preset) return;
-      await api("/api/stores", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...preset,
-          zip_code: state.adapters?.settings?.default_zip || "98101",
-        }),
-      });
-      await loadStores();
-      renderQuickTrackStoreInputs();
-      showToast(`Added ${preset.name}`);
+      try {
+        await api("/api/stores", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(preset),
+        });
+        await loadStores();
+        renderQuickTrackStoreInputs();
+        showToast(`Added ${preset.name} (Seattle)`);
+      } catch (err) {
+        showToast(err.message);
+      }
       return;
     }
 
@@ -1005,21 +1030,26 @@ function bindEvents() {
   // Add Custom Store
   document.getElementById("addStoreForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    await api("/api/stores", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: document.getElementById("newStoreName").value.trim(),
-        store_location_label: document.getElementById("newStoreLabel").value.trim(),
-        zip_code: document.getElementById("newStoreZip").value.trim() || "98101",
-        color: document.getElementById("newStoreColor").value,
-        adapter_type: "manual",
-      }),
-    });
-    e.target.reset();
-    await loadStores();
-    renderQuickTrackStoreInputs();
-    showToast("Custom store added");
+    try {
+      await api("/api/stores", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: document.getElementById("newStoreName").value.trim(),
+          store_location_label: document.getElementById("newStoreLabel").value.trim(),
+          zip_code: document.getElementById("newStoreZip").value || "98101",
+          fulfillment_mode: document.getElementById("newStoreFulfillment").value,
+          color: document.getElementById("newStoreColor").value,
+          adapter_type: "manual",
+        }),
+      });
+      e.target.reset();
+      await loadStores();
+      renderQuickTrackStoreInputs();
+      showToast("Seattle store added");
+    } catch (err) {
+      showToast(err.message);
+    }
   });
 
   // Adapter Settings
@@ -1029,7 +1059,8 @@ function bindEvents() {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        default_zip: document.getElementById("cfgZip").value.trim(),
+        default_zip: document.getElementById("cfgZip").value,
+        seattle_only_mode: document.getElementById("cfgSeattleOnly").checked,
         kroger_chain: document.getElementById("cfgChain").value,
         kroger_client_id: document.getElementById("cfgKrogerId").value.trim(),
         kroger_client_secret: document.getElementById("cfgKrogerSecret").value.trim(),
@@ -1037,7 +1068,7 @@ function bindEvents() {
     });
     document.getElementById("cfgKrogerSecret").value = "";
     await loadAdaptersStatus();
-    showToast("Settings saved locally");
+    showToast("Seattle settings saved locally");
   });
 }
 

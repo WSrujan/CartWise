@@ -14,8 +14,11 @@ DEFAULT_STORES = [
         "name": "QFC",
         "color": "#00529B",
         "website_url": "https://www.qfc.com",
-        "zip_code": "98101",
-        "store_location_label": "QFC #847 - Broadway Market",
+        "zip_code": "98102",
+        "city": "Seattle, WA",
+        "neighborhood": "Capitol Hill North / Eastlake",
+        "store_location_label": "QFC #847 - Capitol Hill (Broadway Market)",
+        "fulfillment_mode": "in_store",
         "adapter_type": "kroger_api",
         "is_active": 1,
     },
@@ -24,8 +27,11 @@ DEFAULT_STORES = [
         "name": "Safeway",
         "color": "#E31837",
         "website_url": "https://www.safeway.com",
-        "zip_code": "98101",
-        "store_location_label": "Safeway - Capitol Hill",
+        "zip_code": "98112",
+        "city": "Seattle, WA",
+        "neighborhood": "Capitol Hill East / Madison Park",
+        "store_location_label": "Safeway - Capitol Hill (15th Ave E)",
+        "fulfillment_mode": "in_store",
         "adapter_type": "url_scrape",
         "is_active": 1,
     },
@@ -34,8 +40,11 @@ DEFAULT_STORES = [
         "name": "Walmart",
         "color": "#0071CE",
         "website_url": "https://www.walmart.com",
-        "zip_code": "98004",
-        "store_location_label": "Walmart Supercenter - Bellevue",
+        "zip_code": "98101",
+        "city": "Seattle, WA",
+        "neighborhood": "Seattle Delivery",
+        "store_location_label": "Walmart.com - Seattle Delivery (No Physical Seattle Store)",
+        "fulfillment_mode": "delivery",
         "adapter_type": "url_scrape",
         "is_active": 1,
     },
@@ -652,8 +661,11 @@ def seed_database_if_empty(db_path: Path) -> bool:
         for s in DEFAULT_STORES:
             cur = conn.execute(
                 """
-                INSERT INTO stores (slug, name, color, website_url, zip_code, store_location_label, adapter_type, is_active, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO stores (
+                    slug, name, color, website_url, zip_code, city, neighborhood,
+                    store_location_label, fulfillment_mode, adapter_type, is_active, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     s["slug"],
@@ -661,7 +673,10 @@ def seed_database_if_empty(db_path: Path) -> bool:
                     s["color"],
                     s["website_url"],
                     s["zip_code"],
+                    s["city"],
+                    s["neighborhood"],
                     s["store_location_label"],
+                    s["fulfillment_mode"],
                     s["adapter_type"],
                     s["is_active"],
                     now_iso,
@@ -748,6 +763,13 @@ def seed_database_if_empty(db_path: Path) -> bool:
             """
             INSERT OR IGNORE INTO app_settings (key, value, updated_at)
             VALUES ('default_zip', '98101', ?)
+            """,
+            (now_iso,),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO app_settings (key, value, updated_at)
+            VALUES ('seattle_only_mode', 'true', ?)
             """,
             (now_iso,),
         )

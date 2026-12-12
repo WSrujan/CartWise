@@ -14,6 +14,7 @@ from cartwise.models import (
     StoreCreate,
     StoreUpdate,
 )
+from cartwise.seattle import is_seattle_zip, neighborhood_for_zip
 from cartwise.services.deals import effective_price_of, enrich_items_with_deals
 
 
@@ -36,6 +37,7 @@ def list_stores(conn: sqlite3.Connection, active_only: bool = False) -> list[dic
     for r in rows:
         d = dict(r)
         d["is_active"] = bool(d["is_active"])
+        d["in_seattle_city"] = is_seattle_zip(d.get("zip_code", ""))
         result.append(d)
     return result
 
@@ -49,19 +51,27 @@ def create_store(conn: sqlite3.Connection, payload: StoreCreate) -> dict[str, An
             suffix += 1
         slug = f"{slug}-{suffix}"
 
+    zip_code = payload.zip_code.strip() or "98101"
+    neighborhood = payload.neighborhood.strip() or neighborhood_for_zip(zip_code)
     now = _now_iso()
     cur = conn.execute(
         """
-        INSERT INTO stores (slug, name, color, website_url, zip_code, store_location_label, adapter_type, is_active, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+        INSERT INTO stores (
+            slug, name, color, website_url, zip_code, city, neighborhood,
+            store_location_label, fulfillment_mode, adapter_type, is_active, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
         """,
         (
             slug,
             payload.name.strip(),
             payload.color,
             payload.website_url.strip(),
-            payload.zip_code.strip(),
+            zip_code,
+            payload.city.strip() or "Seattle, WA",
+            neighborhood,
             payload.store_location_label.strip() or payload.name.strip(),
+            payload.fulfillment_mode,
             payload.adapter_type,
             now,
         ),
@@ -69,6 +79,7 @@ def create_store(conn: sqlite3.Connection, payload: StoreCreate) -> dict[str, An
     row = conn.execute("SELECT * FROM stores WHERE id = ?", (cur.lastrowid,)).fetchone()
     d = dict(row)
     d["is_active"] = bool(d["is_active"])
+    d["in_seattle_city"] = is_seattle_zip(d.get("zip_code", ""))
     return d
 
 
@@ -79,12 +90,15 @@ def update_store(conn: sqlite3.Connection, store_id: int, payload: StoreUpdate) 
     fields = payload.model_dump(exclude_unset=True)
     if "is_active" in fields and fields["is_active"] is not None:
         fields["is_active"] = 1 if fields["is_active"] else 0
+    if "zip_code" in fields and fields["zip_code"] and "neighborhood" not in fields:
+        fields["neighborhood"] = neighborhood_for_zip(fields["zip_code"])
     if fields:
         assignments = ", ".join(f"{k} = ?" for k in fields)
         conn.execute(f"UPDATE stores SET {assignments} WHERE id = ?", (*fields.values(), store_id))
     row = conn.execute("SELECT * FROM stores WHERE id = ?", (store_id,)).fetchone()
     d = dict(row)
     d["is_active"] = bool(d["is_active"])
+    d["in_seattle_city"] = is_seattle_zip(d.get("zip_code", ""))
     return d
 
 
@@ -97,6 +111,7 @@ def list_items(
     deals_only: bool = False,
     favorites_only: bool = False,
     alerts_only: bool = False,
+    in_store_only: bool = False,
     sort_by: str = "deal_score",
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
@@ -118,7 +133,7 @@ def list_items(
         params,
     ).fetchall()
 
-    enriched = enrich_items_with_deals(conn, rows)
+    enriched = enrich_items_with_deals(conn, rows, in_store_only=in_store_only)
 
     if store_slug.strip() and store_slug.lower() != "all":
         target = store_slug.strip().lower()

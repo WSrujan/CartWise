@@ -18,13 +18,19 @@ PromoType = Literal[
 ]
 
 
+FulfillmentMode = Literal["in_store", "delivery", "both"]
+
+
 class StoreCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     slug: Optional[str] = None
     color: str = Field(default="#2563EB", max_length=20)
     website_url: str = ""
     zip_code: str = "98101"
+    city: str = "Seattle, WA"
+    neighborhood: str = ""
     store_location_label: str = ""
+    fulfillment_mode: FulfillmentMode = "in_store"
     adapter_type: Literal["manual", "kroger_api", "url_scrape"] = "manual"
 
 
@@ -33,7 +39,10 @@ class StoreUpdate(BaseModel):
     color: Optional[str] = None
     website_url: Optional[str] = None
     zip_code: Optional[str] = None
+    city: Optional[str] = None
+    neighborhood: Optional[str] = None
     store_location_label: Optional[str] = None
+    fulfillment_mode: Optional[FulfillmentMode] = None
     adapter_type: Optional[Literal["manual", "kroger_api", "url_scrape"]] = None
     is_active: Optional[bool] = None
 
@@ -107,6 +116,7 @@ class AdapterSearchRequest(BaseModel):
 
 class AdapterConfigUpdate(BaseModel):
     default_zip: Optional[str] = None
+    seattle_only_mode: Optional[bool] = None
     kroger_client_id: Optional[str] = None
     kroger_client_secret: Optional[str] = None
     kroger_chain: Optional[str] = None
