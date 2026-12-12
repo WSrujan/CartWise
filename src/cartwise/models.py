@@ -123,6 +123,12 @@ class AdapterSearchRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=25)
 
 
+class SerpSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=120)
+    engine: Literal["walmart", "google_shopping"] = "walmart"
+    limit: int = Field(default=10, ge=1, le=20)
+
+
 class AdapterConfigUpdate(BaseModel):
     default_zip: Optional[str] = None
     seattle_only_mode: Optional[bool] = None
@@ -130,3 +136,4 @@ class AdapterConfigUpdate(BaseModel):
     kroger_client_secret: Optional[str] = None
     kroger_chain: Optional[str] = None
     kroger_location_id: Optional[str] = None
+    serpapi_api_key: Optional[str] = None

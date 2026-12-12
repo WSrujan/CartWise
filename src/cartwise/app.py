@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from cartwise.adapters.csv_io import export_catalog_csv, import_catalog_csv
 from cartwise.adapters.kroger import KrogerAdapter
+from cartwise.adapters.serpapi import SerpApiAdapter
 from cartwise.adapters.url_extractor import fetch_and_extract_url
 from cartwise.config import Settings, get_settings
 from cartwise.db import db_session, init_db
@@ -23,6 +24,7 @@ from cartwise.models import (
     ItemUpdate,
     PriceRecordCreate,
     QuickTrackItemCreate,
+    SerpSearchRequest,
     ShoppingListAdd,
     ShoppingListUpdate,
     StoreCreate,
@@ -59,6 +61,12 @@ def _build_kroger_adapter(settings: Settings, db_settings: dict[str, str]) -> Kr
         client_id=db_settings.get("kroger_client_id") or settings.kroger_client_id,
         client_secret=db_settings.get("kroger_client_secret") or settings.kroger_client_secret,
         chain=db_settings.get("kroger_chain") or settings.kroger_chain,
+    )
+
+
+def _build_serp_adapter(settings: Settings, db_settings: dict[str, str]) -> SerpApiAdapter:
+    return SerpApiAdapter(
+        api_key=db_settings.get("serpapi_api_key") or settings.serpapi_api_key,
     )
 
 
@@ -265,6 +273,8 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
             db_settings = _get_app_settings_map(conn)
         kroger = _build_kroger_adapter(cfg, db_settings)
         k_status = kroger.status()
+        serp = _build_serp_adapter(cfg, db_settings)
+        s_status = serp.status()
         default_zip = db_settings.get("default_zip") or cfg.default_zip
         seattle_only = db_settings.get("seattle_only_mode", "true").lower() == "true"
         return {
@@ -276,6 +286,7 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
                 "kroger_location_id": db_settings.get("kroger_location_id", ""),
                 "kroger_client_id": db_settings.get("kroger_client_id") or cfg.kroger_client_id,
                 "has_kroger_secret": bool(db_settings.get("kroger_client_secret") or cfg.kroger_client_secret),
+                "has_serpapi_key": bool(db_settings.get("serpapi_api_key") or cfg.serpapi_api_key),
             },
             "adapters": [
                 {
@@ -286,6 +297,15 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
                     "mode": k_status.mode,
                     "description": k_status.description,
                     "setup_hint": k_status.setup_hint,
+                },
+                {
+                    "key": s_status.key,
+                    "name": s_status.name,
+                    "stores_supported": s_status.stores_supported,
+                    "configured": s_status.configured,
+                    "mode": s_status.mode,
+                    "description": s_status.description,
+                    "setup_hint": s_status.setup_hint,
                 },
                 {
                     "key": "url_extractor",
@@ -320,7 +340,7 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
                     val = "true" if bool(v) else "false"
                 else:
                     val = str(v).strip()
-                    if k == "kroger_client_secret" and val == "":
+                    if k in ("kroger_client_secret", "serpapi_api_key") and val == "":
                         continue
                 conn.execute(
                     """
@@ -362,6 +382,34 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
             "products": [p.__dict__ for p in products],
         }
 
+    @app.post("/api/adapters/serpapi/search")
+    async def api_serpapi_search(payload: SerpSearchRequest):
+        with db_session(cfg.db_path) as conn:
+            db_settings = _get_app_settings_map(conn)
+        serp = _build_serp_adapter(cfg, db_settings)
+        if not serp.is_configured:
+            return {
+                "configured": False,
+                "message": "SerpAPI key is not configured yet. Add a key in Stores & APIs to search live Walmart & Seattle stores.",
+                "products": [],
+            }
+        try:
+            if payload.engine == "walmart":
+                products = await serp.search_walmart(payload.query, limit=payload.limit)
+                return {
+                    "configured": True,
+                    "engine": "walmart",
+                    "products": [p.__dict__ for p in products],
+                }
+            results = await serp.search_seattle_shopping(payload.query, limit=payload.limit)
+            return {
+                "configured": True,
+                "engine": "google_shopping",
+                "products": results,
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"SerpAPI request failed: {exc}") from exc
+
     @app.post("/api/adapters/extract-url")
     async def api_extract_url(payload: UrlExtractRequest):
         try:
@@ -392,6 +440,7 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
             ).fetchall()
 
         kroger = _build_kroger_adapter(cfg, db_settings)
+        serp = _build_serp_adapter(cfg, db_settings)
         updated_count = 0
         blocked_urls: list[str] = []
         errors: list[str] = []
@@ -430,6 +479,34 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
                 except Exception as exc:
                     errors.append(f"{r['item_name']}: {exc}")
 
+        # 2. Refresh Walmart listings via SerpAPI if API key is configured
+        if serp.is_configured:
+            walmart_rows = [r for r in rows if r["store_slug"] == "walmart"][:10]
+            for r in walmart_rows:
+                try:
+                    products = await serp.search_walmart(r["item_name"], limit=1)
+                    if products:
+                        p = products[0]
+                        with db_session(cfg.db_path) as conn:
+                            upsert_store_price(
+                                conn,
+                                r["item_id"],
+                                PriceRecordCreate(
+                                    store_id=r["store_id"],
+                                    regular_price=p.regular_price,
+                                    sale_price=p.sale_price,
+                                    promo_label=p.promo_label,
+                                    promo_type="rollback" if p.sale_price else "none",
+                                    external_product_id=p.external_id,
+                                    product_url=p.product_url,
+                                    in_stock=p.in_stock,
+                                    source="serpapi_walmart",
+                                ),
+                            )
+                        updated_count += 1
+                except Exception as exc:
+                    errors.append(f"{r['item_name']} (Walmart): {exc}")
+
         # 2. Refresh any listings that have a saved product_url
         url_rows = [r for r in rows if r["product_url"]]
         for r in url_rows[:10]:
@@ -454,10 +531,10 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
             except Exception as exc:
                 errors.append(f"{r['item_name']}: {exc}")
 
-        if not kroger.is_configured and not url_rows:
+        if not kroger.is_configured and not serp.is_configured and not url_rows:
             msg = (
-                "No live price feeds configured yet. Starter items use sample data. "
-                "Add free Kroger/QFC API keys in Stores & APIs (or attach product URLs) to pull live prices."
+                "No live API keys configured yet. Starter items use sample data. "
+                "Add free Kroger/QFC keys or a SerpAPI key in Stores & APIs to pull live prices."
             )
         else:
             msg = f"Synced {updated_count} live listing(s)."
@@ -467,6 +544,7 @@ def create_app(settings: Settings | None = None, auto_seed: bool = True) -> Fast
         return {
             "updated_count": updated_count,
             "kroger_configured": kroger.is_configured,
+            "serpapi_configured": serp.is_configured,
             "url_candidates": len(url_rows),
             "blocked_urls": blocked_urls,
             "errors": errors,

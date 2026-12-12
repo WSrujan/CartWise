@@ -59,6 +59,8 @@ function showToast(msg, isError = false) {
 function sourceLabel(src) {
   if (src === "seed") return { text: "Sample", cls: "badge-amber" };
   if (src === "kroger_api") return { text: "QFC Live", cls: "badge-green" };
+  if (src === "serpapi_walmart") return { text: "Walmart Live", cls: "badge-green" };
+  if (src === "serpapi_shopping") return { text: "Web Live", cls: "badge-green" };
   if (src === "url_import") return { text: "URL Live", cls: "badge-blue" };
   if (src === "csv_import") return { text: "CSV", cls: "badge-muted" };
   return { text: "Manual", cls: "badge-muted" };
@@ -487,6 +489,9 @@ function renderAdapterStatus() {
   document.getElementById("cfgKrogerSecret").placeholder = s.has_kroger_secret
     ? "Saved (leave blank to keep)"
     : "Paste Kroger Client Secret";
+  document.getElementById("cfgSerpApiKey").placeholder = s.has_serpapi_key
+    ? "Saved (leave blank to keep)"
+    : "Paste SerpAPI Key";
 
   const krogerAdapter = (d.adapters || []).find((a) => a.key === "kroger_api");
   const badge = document.getElementById("krogerStatusBadge");
@@ -496,6 +501,16 @@ function renderAdapterStatus() {
   } else {
     badge.className = "badge badge-amber";
     badge.textContent = "Needs Free API Key";
+  }
+
+  const serpAdapter = (d.adapters || []).find((a) => a.key === "serpapi");
+  const serpBadge = document.getElementById("serpStatusBadge");
+  if (serpAdapter?.configured) {
+    serpBadge.className = "badge badge-green";
+    serpBadge.textContent = "Live Connected";
+  } else {
+    serpBadge.className = "badge badge-amber";
+    serpBadge.textContent = "Needs API Key";
   }
 
   document.getElementById("adapterStatusList").innerHTML = (d.adapters || [])
@@ -991,6 +1006,48 @@ function bindEvents() {
       });
       showToast(`Tracked ${p.name} in ${qfcStore.name}`);
       await refreshVisibleData();
+      return;
+    }
+
+    const serpImportBtn = e.target.closest("[data-import-serp-idx]");
+    if (serpImportBtn && window._lastSerpProducts) {
+      const p = window._lastSerpProducts[Number(serpImportBtn.dataset.importSerpIdx)];
+      if (!p) return;
+      const storeHint = (p.store_name || "Walmart").toLowerCase();
+      let targetStore = state.stores.find((s) => storeHint.includes(s.name.toLowerCase()));
+      if (!targetStore) {
+        targetStore = state.stores.find((s) => s.slug === "walmart") || state.stores[0];
+      }
+      if (!targetStore) return;
+      await api("/api/items/quick", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          item: {
+            name: p.name,
+            brand: p.brand || "",
+            category: "Groceries",
+            unit_size: p.unit_size || 1,
+            unit_name: p.unit_name || "ea",
+            image_url: p.image_url || "",
+          },
+          prices: [
+            {
+              store_id: targetStore.id,
+              regular_price: p.regular_price,
+              sale_price: p.sale_price,
+              promo_label: p.promo_label || "",
+              promo_type: p.sale_price ? "rollback" : "none",
+              product_url: p.product_url || "",
+              external_product_id: p.external_id || "",
+              in_stock: p.in_stock ?? true,
+              source: p.raw_source || "serpapi_walmart",
+            },
+          ],
+        }),
+      });
+      showToast(`Tracked ${p.name} in ${targetStore.name}`);
+      await refreshVisibleData();
     }
   });
 
@@ -1138,6 +1195,46 @@ function bindEvents() {
     }
   });
 
+  // Live SerpAPI Walmart / Seattle Search
+  document.getElementById("serpSearchBtn").addEventListener("click", async () => {
+    const q = document.getElementById("serpSearchInput").value.trim();
+    if (q.length < 2) return;
+    const engine = document.getElementById("serpEngineSelect").value;
+    const out = document.getElementById("serpSearchResults");
+    out.innerHTML = `<span class="muted text-sm">Searching live prices...</span>`;
+    try {
+      const res = await api("/api/adapters/serpapi/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: q, engine }),
+      });
+      if (!res.configured) {
+        out.innerHTML = `<p class="text-xs muted">${esc(res.message)}</p>`;
+        return;
+      }
+      window._lastSerpProducts = res.products || [];
+      if (!window._lastSerpProducts.length) {
+        out.innerHTML = `<p class="text-xs muted">No products found for "${esc(q)}".</p>`;
+        return;
+      }
+      out.innerHTML = window._lastSerpProducts
+        .map(
+          (p, idx) => `
+            <div class="kroger-result-card">
+              <div>
+                <strong>${esc(p.name)}</strong>
+                <div class="text-xs muted">${esc(p.store_name || "Walmart")} &bull; ${money(p.sale_price ?? p.regular_price)} ${p.promo_label ? `&bull; ${esc(p.promo_label)}` : ""}</div>
+              </div>
+              <button class="btn btn-primary btn-xs" data-import-serp-idx="${idx}">Track</button>
+            </div>
+          `
+        )
+        .join("");
+    } catch (err) {
+      out.innerHTML = `<p class="text-xs" style="color:#fda4af;">${esc(err.message)}</p>`;
+    }
+  });
+
   // CSV Import
   document.getElementById("csvUploadInput").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
@@ -1194,9 +1291,11 @@ function bindEvents() {
           kroger_chain: document.getElementById("cfgChain").value,
           kroger_client_id: document.getElementById("cfgKrogerId").value.trim(),
           kroger_client_secret: document.getElementById("cfgKrogerSecret").value.trim(),
+          serpapi_api_key: document.getElementById("cfgSerpApiKey").value.trim(),
         }),
       });
       document.getElementById("cfgKrogerSecret").value = "";
+      document.getElementById("cfgSerpApiKey").value = "";
       await loadAdaptersStatus();
       await loadDashboard();
       showToast("Seattle settings saved locally");

@@ -305,6 +305,23 @@
               <div id="krogerSearchResults" class="mt-12"></div>
             </div>
 
+            <!-- Live Walmart & Seattle Stores (SerpAPI) -->
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Live Walmart &amp; Seattle Search</h2>
+                <span class="badge" id="serpStatusBadge">Checking...</span>
+              </div>
+              <div class="inline-form">
+                <select id="serpEngineSelect" style="max-width:165px;">
+                  <option value="walmart">Walmart Live</option>
+                  <option value="google_shopping">Seattle Stores</option>
+                </select>
+                <input type="text" id="serpSearchInput" placeholder="Search Walmart or Seattle retailers..." />
+                <button class="btn btn-secondary" id="serpSearchBtn" type="button">Search</button>
+              </div>
+              <div id="serpSearchResults" class="mt-12"></div>
+            </div>
+
             <!-- CSV Bulk Import / Export -->
             <div class="panel">
               <div class="panel-head">
@@ -398,6 +415,10 @@
                 </label>
                 <label>Kroger Client Secret
                   <input type="password" id="cfgKrogerSecret" placeholder="Leave blank to keep existing" />
+                </label>
+                <div class="divider">Walmart &amp; Seattle Store Key (SerpAPI)</div>
+                <label>SerpAPI Key (free tier at serpapi.com)
+                  <input type="password" id="cfgSerpApiKey" placeholder="Optional — enables live Walmart &amp; Seattle search" />
                 </label>
                 <button type="submit" class="btn btn-primary">Save Settings</button>
               </form>

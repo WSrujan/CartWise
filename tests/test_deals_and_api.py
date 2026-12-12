@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from cartwise.adapters.kroger import parse_size_string
+from cartwise.adapters.serpapi import SerpApiAdapter
 from cartwise.adapters.url_extractor import parse_html_product_metadata
 from cartwise.app import create_app
 from cartwise.config import Settings
@@ -288,7 +289,62 @@ def test_variants_store_pack_sizes_promo_min_qty_and_sync(tmp_path: Path):
         # Live sync endpoint reports clearly when Kroger API keys are not set
         sync_res = client.post("/api/adapters/sync").json()
         assert sync_res["kroger_configured"] is False
+        assert sync_res["serpapi_configured"] is False
         assert sync_res["updated_count"] == 0
         assert "sample data" in sync_res["message"].lower()
+
+
+def test_serpapi_adapter_parsing_and_secret_masking(tmp_path: Path):
+    adapter = SerpApiAdapter(api_key="test-key")
+    walmart_parsed = adapter.parse_walmart_results(
+        {
+            "organic_results": [
+                {
+                    "us_item_id": "12345",
+                    "title": "Fairlife Whole Milk, 52 fl oz",
+                    "brand": "Fairlife",
+                    "primary_offer": {"offer_price": 3.98, "was_price": 4.48},
+                    "product_page_url": "https://www.walmart.com/ip/12345",
+                }
+            ]
+        }
+    )
+    assert len(walmart_parsed) == 1
+    assert walmart_parsed[0].regular_price == 4.48
+    assert walmart_parsed[0].sale_price == 3.98
+    assert walmart_parsed[0].unit_size == 52.0
+    assert walmart_parsed[0].unit_name == "fl oz"
+
+    shopping_parsed = adapter.parse_google_shopping_results(
+        {
+            "shopping_results": [
+                {
+                    "product_id": "abc",
+                    "title": "Tillamook Sharp Cheddar 16 oz",
+                    "source": "Safeway",
+                    "extracted_price": 4.99,
+                    "extracted_old_price": 7.99,
+                    "tag": "Club Price",
+                }
+            ]
+        }
+    )
+    assert len(shopping_parsed) == 1
+    assert shopping_parsed[0]["store_name"] == "Safeway"
+    assert shopping_parsed[0]["regular_price"] == 7.99
+    assert shopping_parsed[0]["sale_price"] == 4.99
+
+    with _make_client(tmp_path, auto_seed=True) as client:
+        unconf = client.post("/api/adapters/serpapi/search", json={"query": "milk"}).json()
+        assert unconf["configured"] is False
+
+        cfg_res = client.put(
+            "/api/adapters/config",
+            json={"serpapi_api_key": "my-secret-serp-key"},
+        )
+        assert cfg_res.status_code == 200
+        assert cfg_res.json()["settings"]["has_serpapi_key"] is True
+        assert "my-secret-serp-key" not in cfg_res.text
+
 
 

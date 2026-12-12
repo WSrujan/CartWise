@@ -21,6 +21,7 @@ class Settings:
     kroger_client_id: str = os.getenv("KROGER_CLIENT_ID", "")
     kroger_client_secret: str = os.getenv("KROGER_CLIENT_SECRET", "")
     kroger_chain: str = os.getenv("KROGER_CHAIN", "QFC")
+    serpapi_api_key: str = os.getenv("SERPAPI_API_KEY", "")
 
 
 def get_settings() -> Settings:
